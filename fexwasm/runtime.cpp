@@ -86,8 +86,11 @@ bool Runtime::fault(uint32_t address) {
     return sync.touchLocked(unit);
 }
 void Runtime::access(uint32_t unit, bool readable) {
-    if (unit >= kGuestUnits) { sync.beyond |= readable; return; }
     Guard<Native> g(sync);
+    accessLocked(unit, readable);
+}
+void Runtime::accessLocked(uint32_t unit, bool readable) {
+    if (unit >= kGuestUnits) { sync.beyond |= readable; return; }
     sync.moved(unit);
     auto &state = sync.state[unit];
     const Unit kind = readable ? sync.hooks.kind(unit) : Unit::Private;

@@ -90,6 +90,12 @@ public:
     bool compare(uint32_t unit) { return unit >= kGuestUnits || sync.state[unit] != Native::Known || sync.touchLocked(unit); }
     // After each change of a unit's protection, which also covers mapping, committing and guard pages.
     void access(uint32_t unit, bool readable);
+    // A single protection change (including the initial address space scan).
+    template<class Readable> void accessRange(uint32_t first, uint32_t end, Readable readable) {
+        if (first >= end) return;
+        Guard<Native> g(sync);
+        for (uint32_t u = first; u < end; ++u) accessLocked(u, readable(u));
+    }
     // The contents were replaced without a change of protection.
     void replaced(uint32_t address, uint64_t size);
     // The GPU may write there from now on, or no longer does.
@@ -105,6 +111,7 @@ public:
     std::atomic<uint32_t> shrunk{};   // how often a worker had to let go of modules
 
 private:
+    void accessLocked(uint32_t unit, bool readable);
     Sync<Native> sync{};
     std::mutex holding;
     std::unordered_map<uint32_t, uint32_t> holders; // how many threads have a unit

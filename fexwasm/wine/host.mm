@@ -186,7 +186,9 @@ static void onAccess(const void *address, size_t size) {
     Use use(p);
     const uint64_t from = uint64_t((uint8_t *)address - p->window) >> kUnitBits;
     const uint64_t to = (uint64_t((uint8_t *)address - p->window) + size - 1) >> kUnitBits;
-    for (uint64_t u = from; u <= to && u < kUnits; u++) p->runtime->access(uint32_t(u), fexwasm_prot(p->window + (u << kUnitBits)) & PROT_READ);
+    p->runtime->accessRange(uint32_t(from), uint32_t(std::min<uint64_t>(to + 1, kUnits)), [p](uint32_t u) {
+        return fexwasm_prot(p->window + (u << kUnitBits)) & PROT_READ;
+    });
 }
 static std::atomic<int64_t> sharedBytes;
 static void share(void *address, size_t size, bool on) {
