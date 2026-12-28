@@ -101,8 +101,25 @@ void Code::tell(Port &port) {
     std::vector<uint32_t> units;
     {
         std::lock_guard g(lock);
-        if (port.heard < gone.size()) units.assign(gone.begin() + ptrdiff_t(port.heard), gone.end());
-        port.heard = gone.size();
+        const uint64_t end = first + gone.size();
+        if (!port.heard) {
+            port.heard = std::make_shared<uint64_t>(end);
+            std::erase_if(readers, [](auto &r) { return r.expired(); });
+            readers.emplace_back(port.heard);
+        } else if (*port.heard < end) {
+            units.assign(gone.begin() + ptrdiff_t(*port.heard - first), gone.end());
+            *port.heard = end;
+        }
+        // Workers own their cursors. A slow worker pins the suffix it
+        // has yet to read, a departed one no longer holds up reclamation.
+        if (end - swept >= 4096) {
+            swept = end;
+            // Bound cleanup after a long pause, but catch up faster
+            // than the usual 4096 new entries per sweep.
+            uint64_t through = std::min(end, first + 8192);
+            for (auto &r : readers) if (auto heard = r.lock()) through = std::min(through, *heard);
+            while (first < through) { gone.pop_front(); ++first; }
+        }
     }
     if (!units.empty()) port.forget(units.data(), uint32_t(units.size()));
 }

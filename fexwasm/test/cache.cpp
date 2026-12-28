@@ -80,6 +80,35 @@ int main() {
     check(fresh != both && fresh != justTarget);
     check(a.request(code, entry) != both);
     check(a.retired == b.retired);
+    // Keep one worker behind for several sweeps, then start another.
+    const auto n = a.retired.size();
+    {
+        Client retiring;
+        retiring.request(code, start);
+        for (unsigned i = 0; i < 13000; ++i) {
+            code.forget(start, start + 2);
+            check(a.request(code, start) == first);
+        }
+        check(a.retired.size() == n + 13000);
+        check(b.request(code, start) == first && a.retired == b.retired);
+    }
+    Client late;
+    check(late.request(code, start) == first && late.retired.empty());
+    for (unsigned i = 0; i < 5000; ++i) {
+        code.forget(start, start + 2);
+        check(late.request(code, start) == first);
+    }
+    check(late.retired == std::vector<uint32_t>(5000, first));
+    check(a.request(code, start) == first && b.request(code, start) == first);
+    check(a.retired == b.retired && a.retired.size() == n + 18000);
+    // All readers now progress. The retired worker must no longer
+    // keep the old prefix alive.
+    for (unsigned i = 0; i < 20000; ++i) {
+        code.forget(start, start + 2);
+        check(late.request(code, start) == first);
+        check(b.request(code, start) == first && a.request(code, start) == first);
+    }
+    check(a.retired == b.retired && late.retired == std::vector<uint32_t>(25000, first));
     puts("overlap and multiple eviction passed");
     puts("partial invalidation, unchanged neighbour, changed bytes, reuse and two ports passed");
 }

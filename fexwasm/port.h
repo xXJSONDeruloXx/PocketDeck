@@ -1,6 +1,7 @@
 // What the CPU module needs from the side that has the memory and the workers.
 #pragma once
 #include <cstdint>
+#include <memory>
 
 namespace fexwasm {
 struct Step {
@@ -21,6 +22,6 @@ struct Port {
     // These units, installed or not, no longer hold. Those without kDead may be installed again.
     virtual void forget(const uint32_t *units, uint32_t count) = 0;
     virtual bool paused() { return false; } // someone waits for the thread to stop
-    uint64_t heard = ~0ull; // for Code
+    std::shared_ptr<uint64_t> heard; // absolute cursor, owned by this worker
 };
 }

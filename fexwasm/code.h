@@ -47,7 +47,9 @@ private:
     std::unordered_multimap<uint64_t, std::shared_ptr<Unit>> parked;
     std::deque<std::shared_ptr<Unit>> oldest;
     size_t parkedSize = 0;
-    std::vector<uint32_t> gone; // units, in the order in which they went
+    std::deque<uint32_t> gone; // units, in the order in which they went
+    std::vector<std::weak_ptr<uint64_t>> readers;
+    uint64_t first = 0, swept = 0;
     uint32_t last = 0;
 };
 }
