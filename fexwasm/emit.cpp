@@ -366,7 +366,7 @@ public:
         if (scale > 1) { i32(__builtin_ctz(scale)); op(I32Shl); }
         op(I32Add);
     }
-    void fence() { if (!ordered) { c.u8(0xfe); c.u8(3); c.u8(0); } ordered = true; }
+    void fence() { if (!ordered && !walks[here]) { c.u8(0xfe); c.u8(3); c.u8(0); } ordered = true; }
     void load(unsigned size, bool fpr, uint32_t offset = 0) { // address on the stack
         ordered = false;
         if (fpr) {
@@ -428,6 +428,24 @@ public:
     std::unordered_map<uint32_t, Near> stores; // of this block, by node
     const Near *group = nullptr;
     void plan(Ref block);
+    // Follows registers and constants through a block.
+    struct Place { uint64_t root; int64_t at; }; // the value of a register when the block began, a number or another value, and what was added to it
+    static constexpr uint64_t kRegister = 1ull << 32, kNumber = 2ull << 32;
+    struct Follow {
+        const Emitter &e;
+        std::unordered_map<uint32_t, Place> known;
+        std::unordered_map<uint64_t, std::pair<Place, Place>> sums; // values that are the sum of two others
+        Place registers[32];
+        explicit Follow(const Emitter &e) : e(e) { for (unsigned i = 0; i < 32; i++) registers[i] = {kRegister + i, 0}; }
+        bool number(OrderedNodeWrapper a, int64_t &v) const;
+        Place of(OrderedNodeWrapper a) const;
+        void step(Ref node, const IROp_Header *h);
+    };
+    // Blocks that jump to themselves and whose memory accesses all move on each time, as in a copy written as a loop. FEX does not order the accesses of
+    // rep movs among each other either, and a barrier for each byte is slow. The loop is ordered as a whole, by fences where it is entered and left.
+    std::vector<bool> walks;
+    bool walking(Ref block) const;
+    void barrier() { c.u8(0xfe); c.u8(3); c.u8(0); }
     // Stores a value; the address is on the stack.
     bool toState(OrderedNodeWrapper addr) const { return ir.GetOp<IROp_Header>(addr)->Op == OP_FORMCONTEXTADDRESS; } // the CPU state is no guest memory
     void store(unsigned size, const Val &v, uint32_t offset = 0, bool own = false) {
@@ -629,6 +647,7 @@ public:
     }
     void jump(OrderedNodeWrapper block) {
         unsigned to = order.at(block.ID().Value);
+        if (to != here && (walks[to] || walks[here])) barrier();
         if (to > here) { op(Br); c.uleb(to - here - 1 + nest); return; }
         i32(to); set(pcLocal);
         const auto *b = ir.GetOp<IROp_CodeBlock>(block);
@@ -729,34 +748,76 @@ void Emitter::scan() {
     }
     xmmUsed |= xmmStored;
     looped |= blocks > 1;
+    for (auto [block, header] : ir.GetBlocks()) walks.push_back(!walks.empty() && !header->C<IROp_CodeBlock>()->EntryPoint && walking(block));
 }
 
-// Follows registers and constants through a block to see which stores are near each other.
+bool Emitter::Follow::number(OrderedNodeWrapper a, int64_t &v) const {
+    if (a.IsInvalid()) { v = 0; return true; }
+    const auto *o = e.ir.GetOp<IROp_Header>(a);
+    if (o->Op == OP_INLINECONSTANT) v = int64_t(o->C<IROp_InlineConstant>()->Constant);
+    else if (o->Op == OP_CONSTANT) v = int64_t(o->C<IROp_Constant>()->Constant);
+    else return false;
+    if (!e.is64) v = int32_t(v);
+    return true;
+}
+Emitter::Place Emitter::Follow::of(OrderedNodeWrapper a) const {
+    int64_t v;
+    if (number(a, v)) return {kNumber, v};
+    const auto it = known.find(a.ID().Value);
+    return it != known.end() ? it->second : Place{a.ID().Value, 0};
+}
+void Emitter::Follow::step(Ref node, const IROp_Header *h) {
+    const uint32_t id = e.ir.GetID(node).Value;
+    int64_t v;
+    switch (h->Op) {
+    case OP_LOADREGISTER: { auto o = h->C<IROp_LoadRegister>(); if (o->Class == RegClass::GPR && o->Reg < e.f.regs()) known[id] = registers[o->Reg]; break; }
+    case OP_STOREREGISTER: { PhysicalRegister r(node); if (r.AsRegClass() == RegClass::GPRFixed && r.Reg < e.f.regs()) registers[r.Reg] = of(h->Args[0]); break; }
+    case OP_COPY: case OP_RMWHANDLE: known[id] = of(h->Args[0]); break;
+    case OP_ADD: case OP_ADDWITHFLAGS: case OP_SUB: case OP_SUBWITHFLAGS:
+        if (OpSizeToSize(h->Size) != (e.is64 ? 8 : 4)) break;
+        if (h->Op == OP_ADD && !number(h->Args[1], v)) sums[id] = {of(h->Args[0]), of(h->Args[1])};
+        else if (number(h->Args[1], v)) { const Place p = of(h->Args[0]); known[id] = {p.root, p.at + (h->Op == OP_ADD || h->Op == OP_ADDWITHFLAGS ? v : -v)}; }
+        break;
+    case OP_ADDSHIFT: sums[id] = {of(h->Args[0]), of(h->Args[1])}; break;
+    case OP_PUSH: { auto o = h->C<IROp_Push>(); const Place p = of(o->Addr); known[id] = {p.root, p.at - OpSizeToSize(o->ValueSize)}; break; }
+    case OP_POP: { auto o = h->C<IROp_Pop>(); const Place p = of(o->InoutAddr); known[o->InoutAddr.ID().Value] = {p.root, p.at + OpSizeToSize(o->Size)}; break; }
+    default: break;
+    }
+}
+
+bool Emitter::walking(Ref block) const {
+    Follow follow(*this);
+    std::vector<std::pair<Place, Place>> accesses; // address and offset
+    bool again = false;
+    for (auto [node, h] : ir.GetCode(block)) {
+        follow.step(node, h);
+        switch (h->Op) {
+        case OP_LOADMEMTSO: { auto o = h->C<IROp_LoadMem>(); accesses.emplace_back(follow.of(o->Addr), follow.of(o->Offset)); break; }
+        case OP_STOREMEMTSO: { auto o = h->C<IROp_StoreMem>(); accesses.emplace_back(follow.of(o->Addr), follow.of(o->Offset)); break; }
+        case OP_CONDJUMP: { auto o = h->C<IROp_CondJump>(); again = o->TrueBlock.ID() == ir.GetID(block) || o->FalseBlock.ID() == ir.GetID(block); break; }
+        case OP_FENCE: case OP_CAS: case OP_CASPAIR: case OP_ATOMICSWAP: case OP_ATOMICFETCHADD: case OP_ATOMICFETCHSUB: case OP_ATOMICFETCHAND: case OP_ATOMICFETCHOR:
+        case OP_ATOMICFETCHXOR: case OP_ATOMICFETCHCLR: case OP_ATOMICFETCHNEG: case OP_SYSCALL: case OP_THUNK: case OP_BREAK: return false;
+        default: break;
+        }
+    }
+    if (!again || accesses.empty()) return false;
+    // Of two parts one has to move: a loop that waits for another thread reads the same place.
+    const std::function<bool(const Place &)> moves = [&](const Place &p) {
+        if (const auto sum = follow.sums.find(p.root); sum != follow.sums.end()) return moves(sum->second.first) != moves(sum->second.second);
+        if (p.root < kRegister || p.root >= kNumber) return false;
+        const Place &end = follow.registers[p.root - kRegister];
+        return end.root == p.root && end.at;
+    };
+    return std::all_of(accesses.begin(), accesses.end(), [&](const auto &a) { return moves(a.first) != moves(a.second); });
+}
+
+// Sees which stores of a block are near each other.
 void Emitter::plan(Ref block) {
     stores.clear();
     if (!m.opt.storeMap) return;
-    struct Place { uint64_t root; int64_t at; };
     struct Group { uint64_t root; int64_t low, high, from; uint32_t first; };
-    constexpr uint64_t kRegister = 1ull << 32, kNumber = 2ull << 32;
-    std::unordered_map<uint32_t, Place> known;
     std::vector<Group> groups;
-    Place registers[32];
-    for (unsigned i = 0; i < 32; i++) registers[i] = {kRegister + i, 0};
-    const auto number = [&](OrderedNodeWrapper a, int64_t &v) {
-        if (a.IsInvalid()) { v = 0; return true; }
-        const auto *o = ir.GetOp<IROp_Header>(a);
-        if (o->Op == OP_INLINECONSTANT) v = int64_t(o->C<IROp_InlineConstant>()->Constant);
-        else if (o->Op == OP_CONSTANT) v = int64_t(o->C<IROp_Constant>()->Constant);
-        else return false;
-        if (!is64) v = int32_t(v);
-        return true;
-    };
-    const auto of = [&](OrderedNodeWrapper a) -> Place {
-        int64_t v;
-        if (number(a, v)) return {kNumber, v};
-        const auto it = known.find(a.ID().Value);
-        return it != known.end() ? it->second : Place{a.ID().Value, 0};
-    };
+    Follow follow(*this);
     const auto store = [&](uint32_t id, Place p, unsigned size) {
         for (auto &g : groups) {
             const int64_t low = std::min(g.low, p.at), high = std::max(g.high, p.at + size);
@@ -772,19 +833,13 @@ void Emitter::plan(Ref block) {
         const uint32_t id = ir.GetID(node).Value;
         const unsigned size = OpSizeToSize(h->Size);
         int64_t v;
+        follow.step(node, h);
         switch (h->Op) {
-        case OP_LOADREGISTER: { auto o = h->C<IROp_LoadRegister>(); if (o->Class == RegClass::GPR && o->Reg < f.regs()) known[id] = registers[o->Reg]; break; }
-        case OP_STOREREGISTER: { PhysicalRegister r(node); if (r.AsRegClass() == RegClass::GPRFixed && r.Reg < f.regs()) registers[r.Reg] = of(h->Args[0]); break; }
-        case OP_COPY: case OP_RMWHANDLE: known[id] = of(h->Args[0]); break;
-        case OP_ADD: case OP_ADDWITHFLAGS: case OP_SUB: case OP_SUBWITHFLAGS:
-            if (size == (is64 ? 8 : 4) && number(h->Args[1], v)) { const Place p = of(h->Args[0]); known[id] = {p.root, p.at + (h->Op == OP_ADD || h->Op == OP_ADDWITHFLAGS ? v : -v)}; }
-            break;
-        case OP_PUSH: { auto o = h->C<IROp_Push>(); const unsigned n = OpSizeToSize(o->ValueSize); const Place p = of(o->Addr); known[id] = {p.root, p.at - n}; store(id, known[id], n); break; }
-        case OP_POP: { auto o = h->C<IROp_Pop>(); const Place p = of(o->InoutAddr); known[o->InoutAddr.ID().Value] = {p.root, p.at + OpSizeToSize(o->Size)}; break; }
+        case OP_PUSH: store(id, follow.known[id], OpSizeToSize(h->C<IROp_Push>()->ValueSize)); break;
         case OP_STOREMEM: case OP_STOREMEMTSO: {
             auto o = h->C<IROp_StoreMem>();
-            if (toState(o->Addr) || !number(o->Offset, v)) break;
-            const Place p = of(o->Addr);
+            if (toState(o->Addr) || !follow.number(o->Offset, v)) break;
+            const Place p = follow.of(o->Addr);
             store(id, {p.root, p.at + v}, size);
             break;
         }
