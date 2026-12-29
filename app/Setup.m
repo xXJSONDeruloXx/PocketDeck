@@ -12,6 +12,8 @@ extern void shell_notes(void), shell_note(const char *fmt, ...), shell_leave_deb
 extern const char *shell_last_note(void);
 extern NSArray<NSString *> *own_games(void);  // OwnGames.m
 extern void own_game_add(UIViewController *on, void (^said)(NSString *what, bool busy)), own_game_remove(NSString *name);
+extern NSArray<NSDictionary *> *storage_list(void);  // Storage.m
+extern long long storage_free(void);
 extern NSString *shell_device(void);
 extern NSString *valve_local(NSString *, bool), *shell_signed_start(UIWindow *, NSString *, bool);
 static bool signed_client(void) { return [NSBundle.mainBundle pathForResource:@"steam-build" ofType:@"txt"] != nil; }
@@ -129,7 +131,16 @@ static UIButton *pick(NSString *key, NSArray<NSString *> *names, NSArray<NSNumbe
     return menu(all);
 }
 
-typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
+// A button at the end of a row; with choices it opens them
+static UIButton *flat(UIButton *b, NSArray<UIAction *> *choices) {
+    UIButtonConfiguration *look = b.configuration;
+    look.contentInsets = NSDirectionalEdgeInsetsZero; b.configuration = look;
+    if (choices) { b.menu = [UIMenu menuWithChildren:choices]; b.showsMenuAsPrimaryAction = YES; }
+    return b;
+}
+static NSString *bytes(long long n) { return [NSByteCountFormatter stringFromByteCount:n countStyle:NSByteCountFormatterCountStyleFile]; }
+
+typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME, STORAGE } Page;
 
 @interface Setup : UIViewController
 @property(nonatomic) UIScrollView *scroll;
@@ -143,6 +154,9 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
 @property(nonatomic) int vpn;  // 1 on, 0 off, -1 not known yet
 @property(nonatomic) bool busy, copying, started, starting, asking, broken, looking;
 @property(nonatomic) bool signedStart, prepare, downloadingSigned;
+@property(nonatomic) bool storage, clearing;  // its page is open; something is being deleted
+@property(nonatomic) NSArray<NSDictionary *> *stored;  // nil until measured
+@property(nonatomic) long long space;
 @end
 @implementation Setup
 // On a phone upright, as the apps it leads to are, and on an iPad however it is held. Lying down like Steam while Steam starts.
@@ -167,6 +181,7 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     [self refresh];
 }
 - (Page)page {
+    if (self.storage) return STORAGE;
     if (self.downloadingSigned) return STEAM;
     if (!valve_here() || !windows_here()) return STEAM;
     if (![self own]) return [self stikdebug] ? HOME : STIKDEBUG;
@@ -220,6 +235,7 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
         dispatch_async(dispatch_get_main_queue(), ^{ [self start]; });
         return;
     }
+    self.space = storage_free();
     [self wait];
     [self refresh];
     if (!signed_client() && valve_here() && !windows_here()) [self download];
@@ -256,6 +272,7 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     if (self.signedStart) return;
     ++self.checkGeneration;
     if (self.vpn == 1) self.vpn = -1;
+    self.space = storage_free();
     [self look];
     [self refresh];
     if (self.starting && !self.asking && !self.started) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{  // from StikDebug
@@ -318,7 +335,7 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     Page page = [self page];
     bool vpnApp = can_open(@"clashmi://"), profile = [SAVED boolForKey:@"vpnProfile"];
     // Drawn anew only when something is different, so that an open menu stays
-    NSString *now = [NSString stringWithFormat:@"%d %d %d %d %d %d %d %d %d %@ %@ %@", page, self.busy, vpnApp, profile, self.vpn, [self own], [self stikdebug], self.broken, self.copying, self.problem, self.copied, own_games()];
+    NSString *now = [NSString stringWithFormat:@"%d %d %d %d %d %d %d %d %d %d %p %@ %@ %@ %@", page, self.busy, vpnApp, profile, self.vpn, [self own], [self stikdebug], self.broken, self.copying, self.clearing, self.stored, bytes(self.space), self.problem, self.copied, own_games()];
     if ([now isEqual:self.drawn]) return;
     self.drawn = now;
     for (UIStackView *s in @[self.content, self.bottom]) for (UIView *v in s.arrangedSubviews) [v removeFromSuperview];
@@ -326,6 +343,7 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     else if (page == PAIR) [self drawPair];
     else if (page == VPN) [self drawVPN:vpnApp profile:profile];
     else if (page == STIKDEBUG) [self drawStikDebug];
+    else if (page == STORAGE) { [self drawStorage]; return; }
     else [self drawHome];
     if (signed_client() && !self.busy) {
         bool ready = valve_pinned_here();
@@ -358,6 +376,7 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     [self add:card(@[row(symbol(@"checkmark.seal", 20, BLUE), @"Valve's own client", @"Downloaded from Valve, 330 MB, and never changed", nil),
                      row(symbol(@"gamecontroller", 20, BLUE), @"Your Windows games", @"With the Proton that Steam downloads", nil)]) space:12];
     [self.bottom addArrangedSubview:[self button:update ? @"Try again" : @"Download Steam" does:^{ [self download]; }]];
+    if (update || self.problem) [self.bottom addArrangedSubview:[self link:@"Free up space" does:^{ [self openStorage:true]; }]];
 }
 - (void)drawPair {
     [self head:1 picture:@"link" title:@"Pair with this iPhone" why:@"iOS lets Steam run only if DroidDeck may unlock itself. You do this once."];
@@ -391,6 +410,36 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     s.layoutMarginsRelativeArrangement = YES; s.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(12, 16, 0, 16);
     return s;
 }
+- (void)drawStorage {
+    [self add:stack(UILayoutConstraintAxisVertical, 2, @[text(@"Storage", 28, UIFontWeightBold, UIColor.whiteColor),
+        text([bytes(self.space) stringByAppendingString:@" free"], 15, UIFontWeightRegular, self.space < 2e9 ? AMBER : SOFT)]) space:12];
+    [self.bottom addArrangedSubview:[self button:@"Done" does:^{ [self openStorage:false]; }]];
+    if (!self.stored || self.clearing) {
+        UIActivityIndicatorView *turning = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+        [turning startAnimating];
+        [self add:card(@[row(turning, self.clearing ? @"Deleting" : @"Measuring", nil, nil)]) space:12];
+        return;
+    }
+    NSArray *titles = @[@"Games", @"Other", @"In use"];
+    for (int group = 0; group < 3; group++) {
+        NSMutableArray *rows = [NSMutableArray new];
+        for (NSDictionary *i in self.stored) {
+            if ([i[@"group"] intValue] != group) continue;
+            NSString *size = bytes([i[@"size"] longLongValue]), *detail = i[@"detail"];
+            UIButton *delete = nil;
+            if (i[@"remove"]) {
+                UIAction *sure = [UIAction actionWithTitle:i[@"ask"] image:nil identifier:nil handler:^(UIAction *a) { [self clear:i]; }];
+                sure.attributes = UIMenuElementAttributesDestructive;
+                delete = flat([self link:@"Delete" does:^{}], @[sure]);
+                delete.accessibilityLabel = [@"Delete " stringByAppendingString:i[@"title"]];
+            }
+            [rows addObject:row(nil, i[@"title"], detail.length ? [NSString stringWithFormat:@"%@. %@", size, detail] : size, delete)];
+        }
+        if (!rows.count && group) continue;
+        [self add:[self title:titles[group]] space:8];
+        [self add:card(rows.count ? rows : @[row(nil, @"No games installed", nil, nil)]) space:12];
+    }
+}
 - (void)drawHome {
     bool own = [self own], off = own && self.vpn == 0;
     NSString *version = NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"];
@@ -415,6 +464,13 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
         [start addObject:row(nil, @"Unlocked by", nil, menu(@[way(@"DroidDeck", true), way(@"StikDebug", false)]))];
     }
     [self add:card(start) space:12];
+
+    if (!self.broken) {
+        bool full = self.space < 2e9;
+        [self add:[self title:@"Storage"] space:8];
+        [self add:card(@[row(full ? symbol(@"exclamationmark.circle.fill", 20, AMBER) : nil, full ? @"Your iPhone is almost full" : @"Games and temporary files",
+                             [bytes(self.space) stringByAppendingString:@" free"], flat([self link:@"Manage" does:^{ [self openStorage:true]; }], nil))]) space:12];
+    }
 
     [self add:[self title:@"Windows games that are not from Steam"] space:8];
     NSMutableArray *games = [NSMutableArray new];
@@ -463,6 +519,7 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
 - (void)go:(bool)starting {
     ++self.checkGeneration;
     self.starting = starting;
+    self.storage = false;
     self.doing.text = @"Starting Steam";
     [self refresh];
     [self setNeedsUpdateOfSupportedInterfaceOrientations];
@@ -486,6 +543,29 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     pair_begin(^{ open_page(@"App-prefs:"); }, ^(NSString *problem) {
         self.problem = problem;
         [self refresh];
+    });
+}
+- (void)openStorage:(bool)open {
+    self.storage = open;
+    self.scroll.contentOffset = CGPointZero;
+    if (open && !self.clearing) [self measure]; else [self refresh];
+}
+- (void)measure {
+    self.stored = nil;
+    [self refresh];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSArray *all = storage_list();
+        long long space = storage_free();
+        dispatch_async(dispatch_get_main_queue(), ^{ self.stored = all; self.space = space; [self refresh]; });
+    });
+}
+- (void)clear:(NSDictionary *)item {
+    if (self.clearing || self.started) return;
+    self.clearing = true;
+    [self refresh];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        ((void (^)(void))item[@"remove"])();
+        dispatch_async(dispatch_get_main_queue(), ^{ self.clearing = false; [self measure]; });
     });
 }
 // The app's own helper
@@ -541,7 +621,7 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     }];
 }
 - (void)start {
-    if (self.started || self.busy) return;
+    if (self.started || self.busy || self.clearing) return;
     if (!self.starting) [self go:true];
     self.started = true;
     [self.watch invalidate];

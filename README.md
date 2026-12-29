@@ -39,6 +39,9 @@ that starts with `DroidDeck-` from Settings > Privacy & Security > Analytics & I
 Windows games that are not from Steam: "Add a game" on the same screen copies a game's folder from the Files app, which also shows connected drives. The game
 is in your Steam library at the next start, and "Remove" deletes it again.
 
+When the iPhone runs out of space, press "Manage" under Storage before you start Steam. It shows what each game takes up, and deletes games, temporary files and
+old copies of Steam. Saves stay.
+
 Use a controller, or the on-screen one: tap the controller button in the corner to show or hide it, and hold it for its settings. Steam sees the
 on-screen one as a Steam Deck's controls and a real one as what it is, up to four together. A real controller is player 1 before the on-screen one.
 In a game, STEAM and "..." open Steam's menus over it, as on a Steam Deck: resume or quit from there.
@@ -64,6 +67,7 @@ iOS apps cannot start other programs, so Steam, Chromium, Wine and the game all 
 | Part | File |
 |---|---|
 | First start: downloads, unlocking | `app/Setup.m` |
+| What takes up space, and deleting it | `app/Storage.m` |
 | Unlocks the app: pairing, and the helper, a process of its own that connects to the iPhone's debug service; the script for StikDebug | `app/Unlock.m`, `unlock/`, `app/unlock.js` |
 | The signed program: has code approved, and makes iOS load libraries that are not signed for the phone | `app/shell.m` |
 | Downloads and updates Steam from Valve | `app/ValveUpdate.m` |
