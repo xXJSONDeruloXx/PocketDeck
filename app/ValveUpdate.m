@@ -365,14 +365,23 @@ bool windows_download(Tell tell) {
     NSString *fresh = [live stringByAppendingString:@".new"];
     NSString *zip = [live stringByAppendingPathExtension:@"zip"];
     NSDictionary *pack = windows_pack();
-    NSString *url = pack[@"url"], *hash = pack[@"sha256"];
+    NSArray *urls = pack[@"urls"];
+    NSString *hash = pack[@"sha256"];
     NSNumber *size = pack[@"size"];
-    if (![url isKindOfClass:NSString.class] || ![[NSURL URLWithString:url].scheme.lowercaseString isEqual:@"https"] ||
-        ![hash isKindOfClass:NSString.class] || hash.length != 64 ||
+    if (![urls isKindOfClass:NSArray.class] || !urls.count) return false;
+    for (NSString *url in urls)
+        if (![url isKindOfClass:NSString.class] || ![[NSURL URLWithString:url].scheme.lowercaseString isEqual:@"https"]) return false;
+    if (![hash isKindOfClass:NSString.class] || hash.length != 64 ||
         ![size isKindOfClass:NSNumber.class] || size.longLongValue <= 0) return false;
-    NSData *d = fetch(url, zip, size.doubleValue, tell);
-    bool ok = d && d.length == size.unsignedLongLongValue && [sha256(d) isEqual:hash];
-    if (d && !ok) probe_log("windows: Wine package size or hash mismatch");
+    NSData *d = nil;
+    bool ok = false;
+    for (NSString *url in urls) {
+        d = fetch(url, zip, size.doubleValue, tell);
+        ok = d && d.length == size.unsignedLongLongValue && [sha256(d) isEqual:hash];
+        if (ok) break;
+        probe_log("windows: Wine package from %s %s", [NSURL URLWithString:url].host.UTF8String, d ? "has the wrong size or hash" : "could not be downloaded");
+        [FM removeItemAtPath:zip error:nil];
+    }
     if (ok && [FM fileExistsAtPath:fresh]) ok = [FM removeItemAtPath:fresh error:nil];
     if (ok) ok = [FM createDirectoryAtPath:fresh withIntermediateDirectories:NO attributes:nil error:nil] &&
         unpack(d, fresh, nil) && wine_files(fresh) && [hash writeToFile:[fresh stringByAppendingPathComponent:@"version"] atomically:YES encoding:NSUTF8StringEncoding error:nil];

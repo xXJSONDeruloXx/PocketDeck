@@ -17,6 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: python3 tools/test_driver_stamp.py
+      - run: python3 tools/test_sign.py
   ipa:
     runs-on: macos-15-intel
     timeout-minutes: 15

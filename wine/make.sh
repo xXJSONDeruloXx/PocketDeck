@@ -7,6 +7,7 @@
 set -e
 cd "$(dirname "$0")"
 export MSYS_NO_PATHCONV=1
+command -v cygpath >/dev/null || cygpath() { echo "$2"; }
 SRC=${MADEIRA_SRC:-D:/dd-ios-wine/Madeira} COMMIT=fbad430 PROTON=${PROTON_SRC:-D:/dd-ios-wine/proton} PROTON_COMMIT=e78e12322b45bb31e95420a98d41e9aa13c2c07f IMAGE=droiddeck-ios-wine VOLUME=ios-wine-work
 HERE=$(cygpath -m "$PWD") SDK=$(cygpath -m "$PWD/../src/sdks/iPhoneOS16.5.sdk")
 docker image inspect $IMAGE >/dev/null 2>&1 || docker build -t $IMAGE .

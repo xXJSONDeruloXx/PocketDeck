@@ -597,7 +597,7 @@ static bool drew(void) {
 static void ended_early(int code) {
     if (evaluator || asked_to_stop || drew()) return;
     note_to_share("the game ended with %d before it drew anything", code);
-    tell(@"The game ended before it showed anything", @"It may not work in DroidDeck yet. The log can show why: share it and add it to an issue on GitHub.", @"Share the log", ^{ share_logs(); });
+    tell(@"The game ended before it showed anything", @"It may not work in DroidDeck yet. The log can show why: share it and add it to an issue on GitLab.", @"Share the log", ^{ share_logs(); });
 }
 
 // How many pictures games have drawn so far, for the log

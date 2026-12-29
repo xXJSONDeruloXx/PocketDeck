@@ -10,8 +10,10 @@ export MSYS_NO_PATHCONV=1
 if command -v xcrun >/dev/null; then
   CC=(xcrun --sdk iphoneos clang) NM=(xcrun nm) PY=python3
 else
-  SDK=${SDK:-$(echo src/sdks/*.sdk)} LLVM=${LLVM:-/c/Program Files/LLVM/bin}
-  CC=("$LLVM/clang" -isysroot "$SDK" -fuse-ld=lld) NM=("$LLVM/llvm-nm") PY=${PY:-./venv/Scripts/python.exe}
+  SDK=${SDK:-$(ls -d src/sdks/*.sdk | sort -V | tail -n 1)}
+  if command -v cygpath >/dev/null; then LLVM=${LLVM:-/c/Program Files/LLVM/bin} PY=${PY:-./venv/Scripts/python.exe} EXE=.exe
+  else LLVM=${LLVM:-$(dirname "$(readlink -f "$(command -v clang)")")} PY=${PY:-python3}; cygpath() { echo "$2"; }; fi
+  CC=("$LLVM/clang" -isysroot "$SDK" -fuse-ld=lld) NM=("$LLVM/llvm-nm")
 fi
 FLAGS=(--target=arm64-apple-ios16.0 -fobjc-arc -O1 -g0 -Wall -Wno-incompatible-library-redeclaration -Wno-arc-performSelector-leaks -Wno-unused-command-line-argument -Iapp -Iapp/cef)
 LIB=(-dynamiclib -undefined dynamic_lookup -Wl,-adhoc_codesign -Wl,-rpath,@loader_path -Wl,-rpath,@loader_path/links -Wl,-rpath,@executable_path/Frameworks)
@@ -51,12 +53,13 @@ $PY app/genstubs.py app/stand-ins.txt build/have.txt build/Stubs.m app/stand-ins
 
 # The helper that unlocks the app, and its Rust part, of which the app has the pairing
 export CARGO_TARGET_DIR=$here/build/unlock-ios IPHONEOS_DEPLOYMENT_TARGET=16.0
-if [ -n "$SDK" ]; then export SDKROOT=$(cd "$SDK" && pwd -W) CC_aarch64_apple_ios=$(cygpath -m "$LLVM/clang.exe") AR_aarch64_apple_ios=$(cygpath -m "$LLVM/llvm-ar.exe"); fi
+if [ -n "$SDK" ]; then export SDKROOT=$(cd "$SDK" && { pwd -W 2>/dev/null || pwd; }) CC_aarch64_apple_ios=$(cygpath -m "$LLVM/clang$EXE") AR_aarch64_apple_ios=$(cygpath -m "$LLVM/llvm-ar$EXE"); fi
 cargo build -q --release --target aarch64-apple-ios --manifest-path unlock/Cargo.toml
 RUST=(build/unlock-ios/aarch64-apple-ios/release/libunlock.a -framework Security -framework SystemConfiguration -Wl,-dead_strip -Wl,-S -Wl,-x)
 "${CC[@]}" "${FLAGS[@]}" -framework Foundation -Wl,-e,_NSExtensionMain -fapplication-extension unlock/helper.m "${RUST[@]}" -o build/UnlockHelper
-"${CC[@]}" "${FLAGS[@]}" "${FRAMEWORKS[@]}" -Wl,-export_dynamic $(objects "${SHELL_PARTS[@]}") "${RUST[@]}" -lz -o build/DroidDeck
-# Tools that install the app ask Apple for the rights that they find here. Only a Mac can write them; iloader gives this one by itself.
-if command -v codesign >/dev/null; then codesign -f -s - --entitlements app/DroidDeck.entitlements build/DroidDeck; fi
+"${CC[@]}" "${FLAGS[@]}" "${FRAMEWORKS[@]}" -Wl,-export_dynamic -Wl,-adhoc_codesign $(objects "${SHELL_PARTS[@]}") "${RUST[@]}" -lz -o build/DroidDeck
+# Tools that install the app ask Apple for the rights that they find here. iloader gives this one by itself.
+if command -v codesign >/dev/null; then codesign -f -s - --entitlements app/DroidDeck.entitlements build/DroidDeck
+else $PY app/sign.py build/DroidDeck DroidDeck app/DroidDeck.entitlements; fi
 # With Steam's signed files the package must not be mistaken for one to publish.
 $PY app/pack.py "build/DroidDeck${LOCAL_SIGNED_STEAM:+-local}.ipa" "${VERSION:-0.0.0}"

@@ -93,11 +93,11 @@ Metal 4 (iOS 26, A14 or newer), which games that use Vulkan get too. OpenGL goes
 
 ## Building
 
-`build.sh` makes `build/DroidDeck.ipa`, unsigned. It works on a Mac with Xcode, and elsewhere with LLVM and an iPhoneOS SDK in `src/sdks`. It needs Rust with
-the target `aarch64-apple-ios`. GitHub Actions builds it for every push; a tag such as `v0.1.0` makes a release.
+`build.sh` makes `build/DroidDeck.ipa`, unsigned. It works on a Mac with Xcode, and on Linux or Windows with LLVM (`LLVM` names its `bin` folder) and an iPhoneOS SDK in `src/sdks`. It needs Rust with
+the target `aarch64-apple-ios`. `.github/workflows/build.yml` does the same on GitHub.
 
-`wine/make.sh` builds Wine in Docker and packs our part of it. The zip goes into a release named after it, where the app downloads it
-when it is set up, and `app/windows-pack.json`, which says where it is and what its hash is, into a commit.
+`wine/make.sh` builds Wine in Docker and packs our part of it. The zip goes into the GitLab packages of this project, from where the app
+downloads it when it is set up, and into a GitHub release as the fallback. `app/windows-pack.json`, which says where it is and what its hash is, goes into a commit.
 
 ```sh
 bash wine/make.sh sync                                                          # once: the sources

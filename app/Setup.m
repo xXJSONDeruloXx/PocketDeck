@@ -18,7 +18,7 @@ static bool signed_client(void) { return [NSBundle.mainBundle pathForResource:@"
 
 #define SAVED NSUserDefaults.standardUserDefaults
 static NSString *const STIKDEBUG_PAGE = @"https://github.com/StikDebug/StikDebug", *const VPN_PAGE = @"https://apps.apple.com/app/clash-mi/id6744321968";
-static NSString *const VPN_PROFILE = @"clashmi://install-config?url=https%3A%2F%2Fraw.githubusercontent.com%2FDroid-Deck%2FDroidDeck-iOS%2Fmain%2Fapp%2Floopback.yaml&name=DroidDeck.yaml";
+static NSString *const VPN_PROFILE = @"clashmi://install-config?url=https%3A%2F%2Fgitlab.com%2Fdroiddeck%2FDroidDeck-iOS%2F-%2Fraw%2Fmain%2Fapp%2Floopback.yaml&name=DroidDeck.yaml";
 static NSString *const NOT_PAIRED = @"The iPhone does not know DroidDeck any more. Pair it again.";
 static void open_page(NSString *url) { [UIApplication.sharedApplication openURL:[NSURL URLWithString:url] options:@{} completionHandler:nil]; }
 static bool can_open(NSString *url) { return [UIApplication.sharedApplication canOpenURL:[NSURL URLWithString:url]]; }

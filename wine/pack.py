@@ -38,9 +38,11 @@ with zipfile.ZipFile(to, "w") as z:
 if not dev:
     with open(to, "rb") as f:
         sha = hashlib.sha256(f.read()).hexdigest()
-    pack = {"url": "https://github.com/Droid-Deck/DroidDeck-iOS/releases/download/windows-%s/windows-%s.zip" % (sha[:12], sha[:12]), "sha256": sha, "size": os.path.getsize(to)}
-    os.replace(to, "/to/" + os.path.basename(pack["url"]))
+    name = "windows-" + sha[:12]
+    pack = {"urls": ["https://gitlab.com/api/v4/projects/droiddeck%%2FDroidDeck-iOS/packages/generic/release-files/%s/%s.zip" % (name, name),
+                     "https://github.com/Droid-Deck/DroidDeck-iOS/releases/download/%s/%s.zip" % (name, name)], "sha256": sha, "size": os.path.getsize(to)}
+    os.replace(to, "/to/" + name + ".zip")
     with open("/app/windows-pack.json", "w", newline="\n") as f:
         f.write(json.dumps(pack, indent=1) + "\n")
-    print(pack["url"])
+    print(*pack["urls"], sep="\n")
 print(len(files), "files,", sum(os.path.getsize(f) for f in files.values()) // 10**6, "MB unpacked")

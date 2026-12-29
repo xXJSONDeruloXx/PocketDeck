@@ -55,7 +55,7 @@ def test_pack():
         assert result.returncode == 0, result.stderr
         manifest = root / "app/windows-pack.json"
         saved = manifest.read_bytes()
-        with zipfile.ZipFile(root / "to" / Path(json.loads(saved)["url"]).name) as z:
+        with zipfile.ZipFile(root / "to" / Path(json.loads(saved)["urls"][0]).name) as z:
             assert z.namelist() == sorted([driver.name, loader.name, state.name, "without.txt"])
             for path in [loader, state]:
                 assert z.read(path.name) == path.read_bytes()

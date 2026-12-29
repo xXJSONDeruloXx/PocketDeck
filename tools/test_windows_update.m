@@ -44,8 +44,14 @@ static int move_zip(const char *a, const char *b) {
     self.work = ^{
         requests++;
         NSURL *tmp = [NSURL fileURLWithPath:[root stringByAppendingPathComponent:@"source"]];
-        if (![zipData writeToURL:tmp atomically:YES]) abort();
-        NSInteger status = [scenario isEqual:@"http"] ? 503 : 200;
+        BOOL first = [request.URL.host isEqual:@"first.invalid"];
+        BOOL fallback = [scenario hasPrefix:@"fallback"];
+        if (![(first && [scenario isEqual:@"fallback-hash"] ? [@"invalid" dataUsingEncoding:NSUTF8StringEncoding] : zipData) writeToURL:tmp atomically:YES]) abort();
+        if (first && [scenario isEqual:@"fallback-offline"]) {
+            reply(nil,nil,[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorCannotConnectToHost userInfo:nil]);
+            return;
+        }
+        NSInteger status = [scenario isEqual:@"http"] || (first && fallback && ![scenario isEqual:@"fallback-hash"]) ? 404 : 200;
         reply(tmp,[[NSHTTPURLResponse alloc] initWithURL:request.URL statusCode:status HTTPVersion:nil headerFields:nil],nil);
     };
     return (id)self;
@@ -71,7 +77,7 @@ int main(void) { @autoreleasepool {
     NSData *incomplete = [[NSData alloc] initWithBase64EncodedString:@"UEsDBBQAAAAAAAAAIQDuQOUFBwAAAAcAAAAXAAAAbGVnYWN5Y29tcGF0L3NhbXBsZS50eHRmaXh0dXJlUEsBAhQDFAAAAAAAAAAhAO5A5QUHAAAABwAAABcAAAAAAAAAAAAAAIABAAAAAGxlZ2FjeWNvbXBhdC9zYW1wbGUudHh0UEsFBgAAAAABAAEARQAAADwAAAAAAA==" options:0];
     NSData *good = [[NSData alloc] initWithBase64EncodedString:@"UEsDBBQAAAAAAAAAIQDuQOUFBwAAAAcAAAAQAAAAbGlid2luZG93cy5keWxpYmZpeHR1cmVQSwMEFAAAAAAAAAAhAO5A5QUHAAAABwAAAA0AAAB3aW5kb3dzLnN0YXRlZml4dHVyZVBLAQIUAxQAAAAAAAAAIQDuQOUFBwAAAAcAAAAQAAAAAAAAAAAAAACAAQAAAABsaWJ3aW5kb3dzLmR5bGliUEsBAhQDFAAAAAAAAAAhAO5A5QUHAAAABwAAAA0AAAAAAAAAAAAAAIABNQAAAHdpbmRvd3Muc3RhdGVQSwUGAAAAAAIAAgB5AAAAZwAAAAAA" options:0];
     int failed=0;
-    NSArray *cases=@[@"first",@"replace",@"commit-error",@"wrong-size",@"wrong-hash",@"stale-zip",@"http",@"malformed",@"staging",@"incomplete",@"prepared",@"prepared-error",@"prepared-web",@"prepared-proton",@"prepared-loader"];
+    NSArray *cases=@[@"first",@"replace",@"commit-error",@"wrong-size",@"wrong-hash",@"stale-zip",@"http",@"malformed",@"staging",@"incomplete",@"prepared",@"prepared-error",@"prepared-web",@"prepared-proton",@"prepared-loader",@"fallback",@"fallback-hash",@"fallback-offline",@"insecure"];
     for (NSString *name in cases) @autoreleasepool {
         scenario=name;
         requests=0;
@@ -98,14 +104,16 @@ int main(void) { @autoreleasepool {
         if ([name isEqual:@"stale-zip"] && ![good writeToFile:[live stringByAppendingPathExtension:@"zip"] atomically:YES]) abort();
         if ([name isEqual:@"staging"] && ![good writeToFile:[live stringByAppendingString:@".new"] atomically:YES]) abort();
         NSString *hash=[name isEqual:@"wrong-hash"] ? sha256(NSData.data) : sha256(zipData);
-        NSDictionary *manifest=@{@"url":@"https://example.invalid/fixture.zip", @"sha256":hash,
+        NSDictionary *manifest=@{@"urls":@[@"https://first.invalid/fixture.zip", [name isEqual:@"insecure"] ? @"http://second.invalid/fixture.zip" : @"https://second.invalid/fixture.zip"], @"sha256":hash,
                                  @"size":@(zipData.length+[name isEqual:@"wrong-size"])};
         if (![[NSJSONSerialization dataWithJSONObject:manifest options:0 error:nil] writeToFile:[root stringByAppendingPathComponent:@"pack.json"] atomically:YES]) abort();
         BOOL ok=windows_download(^(double part){});
-        BOOL success=first || [name isEqual:@"replace"] || [name isEqual:@"staging"] || (personal && ![name isEqual:@"prepared-error"]);
+        BOOL success=first || [name isEqual:@"replace"] || [name isEqual:@"staging"] || [name hasPrefix:@"fallback"] || (personal && ![name isEqual:@"prepared-error"]);
         BOOL previous=[[NSData dataWithContentsOfFile:old] isEqual:good];
         BOOL payload=[FM fileExistsAtPath:[live stringByAppendingPathComponent:@"libwindows.dylib"]];
-        BOOL pass=ok==success && windows_here()==success && previous==(personal || !success) && payload==success && requests==1 &&
+        BOOL refused=[@[@"wrong-size",@"wrong-hash",@"stale-zip",@"http"] containsObject:name];
+        int expected=[name isEqual:@"insecure"] ? 0 : refused || [name hasPrefix:@"fallback"] ? 2 : 1;
+        BOOL pass=ok==success && windows_here()==success && previous==(personal || !success) && payload==success && requests==expected &&
             ![FM fileExistsAtPath:[live stringByAppendingString:@".new"]] && ![FM fileExistsAtPath:[live stringByAppendingString:@".zip"]];
         if (personal) {
             BOOL kept=[[NSData dataWithContentsOfFile:personalFile] isEqual:good];
