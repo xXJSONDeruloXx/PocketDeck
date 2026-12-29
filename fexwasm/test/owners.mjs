@@ -38,3 +38,15 @@ workers[2].send("over");
 assert.equal(flags[7], 0);
 next.send("over");
 console.log("reused slot, late exit, explicit drop and last owner passed");
+
+// Consecutive deletions, surviving shared modules and a repeated exit.
+const book = shelf(flags), a = {}, b = {};
+for (let unit = 1; unit <= 8192; ++unit) {
+    book.message(a, { unit, module });
+    if (!(unit % 5)) book.message(b, { want: unit }, response => assert.equal(response.module, module));
+}
+book.over(a);
+book.over(a);
+for (let unit = 1; unit <= 8192; ++unit) assert.equal(flags[unit], +(unit % 5 === 0));
+book.over(b);
+assert.ok(flags.subarray(1, 8193).every(flag => flag === 0));
