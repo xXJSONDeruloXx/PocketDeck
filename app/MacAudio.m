@@ -39,35 +39,51 @@ static OSStatus mix(void *own, AudioUnitRenderActionFlags *flags, const AudioTim
     pthread_mutex_unlock(&lock);
     return noErr;
 }
-static AudioUnit new_unit(UInt32 kind) {
+static OSStatus make_output(void) {
+    AudioComponentDescription d = {kAudioUnitType_Output, kAudioUnitSubType_RemoteIO, kAudioUnitManufacturer_Apple};
+    AudioComponent component = AudioComponentFindNext(NULL, &d);
+    if (!component) return kAudioUnitErr_FailedInitialization;
     AudioUnit u = NULL;
-    AudioComponentInstanceNew(AudioComponentFindNext(NULL, &(AudioComponentDescription){kAudioUnitType_Output, kind, kAudioUnitManufacturer_Apple}), &u);
-    return u;
+    OSStatus bad = AudioComponentInstanceNew(component, &u);
+    if (bad) return bad;
+    if (!u) return kAudioUnitErr_FailedInitialization;
+    bad = AudioUnitSetProperty(u, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &stereo, sizeof stereo);
+    if (!bad) bad = AudioUnitSetProperty(u, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, 0, &(UInt32){FRAMES}, 4);
+    if (!bad) bad = AudioUnitSetProperty(u, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &(AURenderCallbackStruct){mix}, sizeof(AURenderCallbackStruct));
+    if (!bad) bad = AudioUnitInitialize(u);
+    if (bad) AudioComponentInstanceDispose(u);
+    else output = u;
+    return bad;
 }
 static OSStatus set_playing(AudioUnit unit, bool on) {
-    OSStatus bad = noErr;
+    if (on && !unit) return kAudio_ParamError;
     pthread_mutex_lock(&switching);
     int count = 0, room = -1;
+    bool add = on;
     pthread_mutex_lock(&lock);
     for (int i = 0; i < UNITS; i++) {
-        if (playing[i] == unit) playing[i] = NULL;
+        if (playing[i] == unit) {
+            if (on) add = false;
+            else playing[i] = NULL;
+        }
         if (playing[i]) count++; else room = i;
     }
-    if (on && room >= 0) { playing[room] = unit; count++; }
+    float peak = loudest;
     pthread_mutex_unlock(&lock);
-    if (count && !output) {
-        output = new_unit(kAudioUnitSubType_RemoteIO);
-        AudioUnitSetProperty(output, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &stereo, sizeof stereo);
-        AudioUnitSetProperty(output, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, 0, &(UInt32){FRAMES}, 4);
-        AudioUnitSetProperty(output, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &(AURenderCallbackStruct){mix}, sizeof(AURenderCallbackStruct));
-        bad = AudioUnitInitialize(output);
-        probe_log("sound: output %s, %d", output ? "made" : "NOT made", (int)bad);
+    OSStatus bad = noErr;
+    if (add && room < 0) bad = kAudioUnitErr_CannotDoInCurrentContext;
+    if (!bad && (count || add) && !output) bad = make_output();
+    // Never expose a failed registration to mix. The first render can be silent.
+    if (!bad && output) bad = count || add ? AudioOutputUnitStart(output) : AudioOutputUnitStop(output);
+    if (!bad && add) {
+        pthread_mutex_lock(&lock);
+        playing[room] = unit;
+        pthread_mutex_unlock(&lock);
     }
-    if (!bad) bad = count ? AudioOutputUnitStart(output) : output ? AudioOutputUnitStop(output) : noErr;
-    pthread_mutex_unlock(&switching);
     static int said, told;
-    if (!count && loudest > 0 && !told++) probe_log("sound: heard, %.2f at its loudest", loudest);
-    if (bad && said++ < 5) probe_log("sound: could not be turned %s, %d", count ? "on" : "off", (int)bad);
+    if (!count && !add && peak > 0 && !told++) probe_log("sound: heard, %.2f at its loudest", peak);
+    if (bad && said++ < 5) probe_log("sound: could not be turned %s, %d", count || add ? "on" : "off", (int)bad);
+    pthread_mutex_unlock(&switching);
     return bad;
 }
 // After a call, or after another app was in front, iOS leaves the sound off until it is started again.
