@@ -1,0 +1,15 @@
+# Opt in from Run pipeline on a branch with a Linux runner.
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_BRANCH'
+
+regression:
+  image: node:24-bookworm
+  timeout: 10 minutes
+  script:
+    - bash -eo pipefail -c 'bash tools/regression.sh 2>&1 | tee regression.log'
+  artifacts:
+    when: always
+    expire_in: 1 week
+    paths:
+      - regression.log
