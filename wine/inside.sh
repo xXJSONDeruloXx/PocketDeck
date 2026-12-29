@@ -37,7 +37,11 @@ libs() {
   bash build/gnutls-ios/build.sh > gnutls.log 2>&1 || { tail -5 gnutls.log; tail -n 5 build/gnutls-ios/obj/*.log; }
   ls -la build/freetype-ios/build/*.a toolchains/*/lib/*.a
 }
-server() { [ -f build/wineserver/obj/libwineserver.a ] || bash build/wineserver/bootstrap-base.sh; bash build/wineserver/build.sh; }
+server() {
+  local f
+  [ -f build/wineserver/obj/libwineserver.a ] || { for f in queue window; do cp build/wineserver/${f}_ios.c $W/server/$f.c; done; bash build/wineserver/bootstrap-base.sh; }
+  bash build/wineserver/build.sh
+}
 # The names in libgnutls.a are read with nm, and only the one for the iPhone can
 ntdll()  { PATH=/opt/iphone/bin:$PATH bash build/ntdll-unix/build.sh; grep -q gnutls_alert_get build/crypto-unix/gnutls_symtab_ios.c; }
 win32u() { MADEIRA_MOLTENVK=1 bash build/win32u-unix/build.sh; }  # with Vulkan, see Vulkan.m
