@@ -186,14 +186,26 @@ template <class Side> struct Sync : Side {
             uint8_t *own = c.unit < kGuestUnits ? this->into(c.unit) : nullptr;
             if (!own) continue;
             const uint32_t s = slotOf[c.unit];
-            uint8_t *copies[2] = {own, s ? this->twin(s - 1) : nullptr};
-            for (uint8_t *to : copies) {
-                if (!to) continue;
-                if (!c.blocks) { memcpy(to, data, kUnit); continue; }
-                for (uint32_t i = 0; i < c.blocks; i++) {
-                    uint8_t *p = to + table[i].index * 16u;
-                    if (table[i].mask == 0xffff) { *(V16 *)p = *(const V16 *)(data + i * 16); continue; }
-                    for (int b = 0; b < 16; b++) if (table[i].mask >> b & 1) p[b] = data[i * 16 + b]; // others may be written meanwhile
+            uint8_t *mirror = s ? this->twin(s - 1) : nullptr;
+            if (!c.blocks) {
+                memcpy(own, data, kUnit);
+                if (mirror) memcpy(mirror, data, kUnit);
+                continue;
+            }
+            for (uint32_t i = 0; i < c.blocks; i++) {
+                const uint32_t at = table[i].index * 16u;
+                const uint8_t *src = data + i * 16;
+                if (table[i].mask == 0xffff) {
+                    const auto v = *(const V16 *)src;
+                    *(V16 *)(own + at) = v;
+                    if (mirror) *(V16 *)(mirror + at) = v;
+                    continue;
+                }
+                // A peer may be writing the other bytes. Store exactly the marked lanes.
+                for (unsigned mask = table[i].mask; mask; mask &= mask - 1) {
+                    const unsigned b = __builtin_ctz(mask);
+                    own[at + b] = src[b];
+                    if (mirror) mirror[at + b] = src[b];
                 }
             }
         }
