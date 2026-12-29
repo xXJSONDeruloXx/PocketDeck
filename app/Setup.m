@@ -345,7 +345,7 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME, STORAGE } Page;
     else if (page == STIKDEBUG) [self drawStikDebug];
     else if (page == STORAGE) { [self drawStorage]; return; }
     else [self drawHome];
-    if (signed_client() && !self.busy) {
+    if (signed_client() && !self.busy && !self.clearing) {
         bool ready = valve_pinned_here();
         [self.bottom addArrangedSubview:[self link:ready ? @"Start without JIT (highly experimental)" : @"Get Steam for use without JIT (highly experimental)" does:^{
             if (!ready) { self.downloadingSigned = true; [self download]; return; }
