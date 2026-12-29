@@ -1,15 +1,70 @@
-# Opt in from Run pipeline or the authenticated pipeline API on a branch with a Linux runner.
+# Builds DroidDeck.ipa on GitLab's Linux machines. A tag v1.2.3 also becomes a release, with the tag's message as its notes.
 workflow:
   rules:
-    - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $CI_COMMIT_BRANCH'
+    - if: $CI_COMMIT_TAG && $CI_COMMIT_TAG !~ /^v\d+\.\d+\.\d+$/
+      when: never
+    - if: $CI_COMMIT_TAG
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      changes:
+        paths: [.gitlab-ci.yml, build.sh, "app/**/*", "unlock/**/*", "wine/*.h", "wine/*.js", LICENSE, NOTICE.md]
+    - if: $CI_PIPELINE_SOURCE =~ /^(web|api)$/
 
+variables:
+  PACKAGE: ${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/release-files/${CI_COMMIT_TAG}/DroidDeck.ipa
+
+ipa:
+  image: rust:1-trixie
+  timeout: 40 minutes
+  variables:
+    # theos/sdks, the commit that has been used for the releases so far
+    SDKS: 0222fd5413cf4b9af096f37b4621afa2688572f7
+    CARGO_HOME: $CI_PROJECT_DIR/.cargo
+  script:
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends clang lld llvm python3 >/dev/null
+    - rustup target add aarch64-apple-ios
+    - git clone -q --filter=blob:none --no-checkout https://github.com/theos/sdks src/sdks
+    - git -C src/sdks sparse-checkout set iPhoneOS16.5.sdk && git -C src/sdks checkout -q "$SDKS"
+    # 0.3.27 has the build number 327.
+    - 'if [ -n "$CI_COMMIT_TAG" ]; then export VERSION=${CI_COMMIT_TAG#v}; IFS=. read -r a b c <<< "$VERSION"; export BUILD_NUMBER=$((a * 10000 + b * 100 + c)); fi'
+    - bash build.sh
+    - for t in driver_stamp sign; do python3 tools/test_$t.py; done
+    - sha256sum build/DroidDeck.ipa
+    # Before the release is made, so that the newest one never lacks its download.
+    - 'if [ -n "$CI_COMMIT_TAG" ]; then curl -fsS --retry 5 --header "JOB-TOKEN: $CI_JOB_TOKEN" --upload-file build/DroidDeck.ipa "$PACKAGE"; fi'
+  artifacts:
+    paths: [build/DroidDeck.ipa]
+    expire_in: 2 weeks
+
+release:
+  image: registry.gitlab.com/gitlab-org/cli:latest
+  rules:
+    - if: $CI_COMMIT_TAG
+  needs:
+    - job: ipa
+      artifacts: false
+  variables:
+    GIT_STRATEGY: none
+  script:
+    # The release step runs a description through a shell; a file keeps the backticks in the notes.
+    - printf '%s' "$CI_COMMIT_TAG_MESSAGE" > notes.md
+  release:
+    tag_name: $CI_COMMIT_TAG
+    name: DroidDeck $CI_COMMIT_TAG
+    description: ./notes.md
+    assets:
+      links:
+        - name: DroidDeck.ipa
+          url: $PACKAGE
+          link_type: package
+
+# Optional checks for an existing pipeline. Tags only build and publish.
 regression:
   image: node:24-bookworm
   timeout: 10 minutes
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" || ($CI_COMMIT_BRANCH && $CI_PIPELINE_SOURCE =~ /^(web|api)$/)'
+      when: manual
+      allow_failure: true
   script:
-    - bash -eo pipefail -c 'bash tools/regression.sh 2>&1 | tee regression.log'
-  artifacts:
-    when: always
-    expire_in: 1 week
-    paths:
-      - regression.log
+    - bash tools/regression.sh
