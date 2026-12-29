@@ -31,7 +31,7 @@ iPhone 15 Plus with iOS 27.3.1; no other device or version has been tried here y
    On iOS 26, or if you prefer it, [StikDebug](https://github.com/StikDebug/StikDebug) unlocks the app instead; set it up as it explains. Start DroidDeck from
    its own icon, not from StikDebug's list, and choose no script for it there: the app brings its own. Other stores' ways to turn on JIT are not known to work.
 
-If the app or a game can't start, it says so. "Share the log" there has what an [issue](https://gitlab.com/droiddeck/DroidDeck-iOS/-/issues) needs.
+If the app or a game can't start, it says so. "Share the log" there has what an [issue](https://gitlab.com/droiddeck/DroidDeck-iOS/-/work_items) needs.
 Your Steam login name and number are taken out of it.
 After a crash with no such message, open DroidDeck again and press Share under Help before you start Steam. If the whole app closed, add the newest report
 that starts with `DroidDeck-` from Settings > Privacy & Security > Analytics & Improvements > Analytics Data.
