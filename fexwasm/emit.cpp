@@ -74,7 +74,8 @@ struct Frame {
     void reason(uint32_t r) { state(); i32(r); mem(I32Store, EXTRA(reason)); }
 };
 
-struct Val { uint8_t t = None; uint32_t l = 0; bool k = false; uint64_t c = 0; };
+// bare: local of the float in lane 0, of wide bytes, if known; rest: a vector with the other lanes. A chain of scalar operations then needs no vectors.
+struct Val { uint8_t t = None; uint32_t l = 0; bool k = false; uint64_t c = 0; uint8_t wide = 0; uint32_t bare = 0, rest = 0; };
 enum { N, Z, C, V };
 struct Flag {
     enum Kind { Loc, Const, Sign, Zero, GeU, CarryAdd, SubV, AddV, Bit, FLt, FEq, FNlt, FUno } k = Loc;
@@ -103,6 +104,7 @@ public:
     uint32_t locals = 0;
     uint32_t fl[4] = {}, pcLocal = 0, xl[16] = {};
     uint32_t xmmUsed = 0, xmmStored = 0;
+    Val xv[16]; // what the vector registers hold, as far as this block knows
     bool looped = false;
     Flag cur[4];
     std::map<uint32_t, unsigned> order; // CodeBlock node -> position
@@ -177,6 +179,23 @@ public:
         if (v.t != V128) { fail("expected a vector"); return v128(0, 0); }
         get(v.l);
     }
+    uint32_t bare(OrderedNodeWrapper a, bool w) { // lane 0 as a float
+        auto v = val(a);
+        if (v.t != V128) { fail("expected a vector"); return local(w ? F64 : F32); }
+        if (v.wide == (w ? 8 : 4)) return v.bare;
+        const auto l = local(w ? F64 : F32);
+        get(v.l); lane(w ? 33 : 31, 0); set(l);
+        auto &to = vals[a.ID().Value];
+        to.wide = w ? 8 : 4; to.bare = l; to.rest = v.l;
+        return l;
+    }
+    // The float on the stack in lane 0 of a vector.
+    void defBare(uint32_t id, bool w, const Val &from) {
+        const uint32_t rest = from.wide == (w ? 8 : 4) ? from.rest : from.l, l = local(w ? F64 : F32);
+        set(l);
+        get(rest); get(l); lane(w ? 34 : 32, 0); def(id, V128);
+        vals[id].wide = w ? 8 : 4; vals[id].bare = l; vals[id].rest = rest;
+    }
     uint32_t cached(OrderedNodeWrapper a, bool w) { // operand in a local of the wanted width
         auto v = val(a);
         if (!v.k && v.t == (w ? I64 : I32)) return v.l;
@@ -247,10 +266,14 @@ public:
             const uint8_t fop = x.k == Flag::FEq ? (w ? F64Eq : F32Eq) : (w ? F64Lt : F32Lt);
             const uint32_t ex = w ? 33 : 31;
             if (x.k == Flag::FUno) {
-                for (auto *s : {&x.a, &x.b}) { get(s->l); lane(ex, 0); get(s->l); lane(ex, 0); op(w ? F64Ne : F32Ne); }
+                for (auto *s : {&x.a, &x.b}) {
+                    for (int i = 0; i < 2; i++) { if (s->wide == (w ? 8 : 4)) get(s->bare); else { get(s->l); lane(ex, 0); } }
+                    op(w ? F64Ne : F32Ne);
+                }
                 op(I32Or);
             } else {
-                get(x.a.l); lane(ex, 0); get(x.b.l); lane(ex, 0); op(fop);
+                for (auto *s : {&x.a, &x.b}) { if (s->wide == (w ? 8 : 4)) get(s->bare); else { get(s->l); lane(ex, 0); } }
+                op(fop);
                 if (x.k == Flag::FNlt) op(I32Eqz);
             }
             break;
@@ -462,6 +485,11 @@ public:
                 return;
             }
             get(a);
+        }
+        if (fpr && v.wide == size) {
+            get(v.bare); f.mem(size == 8 ? F64Store : F32Store, offset);
+            ordered = false;
+            return;
         }
         if (fpr) get(v.l); else push(v, size == 8);
         raw(size, fpr, offset);
@@ -872,6 +900,7 @@ bool Emitter::run(Bytes &out, std::vector<Reloc> &relocs) {
         for (auto &p : pool) p.used = 0;
         std::fill(vals.begin(), vals.end(), Val{});
         x87.clear();
+        for (auto &x : xv) x = {};
         for (auto &x : cur) x = {};
         ended = ordered = false;
         precise = 0;

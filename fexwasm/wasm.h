@@ -57,6 +57,8 @@ enum Op : uint8_t {
     I64Clz = 0x79, I64Ctz, I64Popcnt, I64Add, I64Sub, I64Mul, I64DivS, I64DivU, I64RemS, I64RemU,
     I64And, I64Or, I64Xor, I64Shl, I64ShrS, I64ShrU, I64Rotl, I64Rotr,
     F64Abs = 0x99, F64Neg = 0x9a, F64Sqrt = 0x9f, F64Add = 0xa0, F64Sub, F64Mul, F64Div,
+    F32Sqrt = 0x91, F32Add = 0x92, F32Sub, F32Mul, F32Div,
+    F32Load = 0x2a, F64Load = 0x2b, F32Store = 0x38, F64Store = 0x39,
     F32Demote = 0xb6, F64Promote = 0xbb, I64ReinterpretF64 = 0xbd, I32WrapI64 = 0xa7, I64ExtendI32S = 0xac, I64ExtendI32U = 0xad,
     F32ConvertI32S = 0xb2, F32ConvertI64S = 0xb4, F64ConvertI32S = 0xb7, F64ConvertI64S = 0xb9,
     I32Extend8S = 0xc0, I32Extend16S = 0xc1, I64Extend8S = 0xc2, I64Extend16S = 0xc3, I64Extend32S = 0xc4,

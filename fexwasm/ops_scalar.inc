@@ -112,7 +112,12 @@ bool Emitter::scalarOps(Ref node, const IROp_Header *h) {
     // Registers.
     case OP_LOADREGISTER: {
         auto o = h->C<IROp_LoadRegister>();
-        if (o->Class == RegClass::FPR) { get(xl[o->Reg]); def(id, V128); return true; }
+        if (o->Class == RegClass::FPR) {
+            const Val was = xv[o->Reg];
+            get(xl[o->Reg]); def(id, V128);
+            vals[id].wide = was.wide; vals[id].bare = was.bare; vals[id].rest = was.rest;
+            return true;
+        }
         get(o->Reg);
         def(id, is64 && o->Reg < f.regs() ? I64 : I32);
         return true;
@@ -120,7 +125,7 @@ bool Emitter::scalarOps(Ref node, const IROp_Header *h) {
     case OP_STOREREGISTER: {
         PhysicalRegister r(node);
         auto value = h->Args[0];
-        if (r.AsRegClass() == RegClass::FPRFixed) { vec(value); set(xl[r.Reg]); }
+        if (r.AsRegClass() == RegClass::FPRFixed) { vec(value); set(xl[r.Reg]); xv[r.Reg] = val(value); }
         else { g(value, is64); set(r.Reg); }
         return true;
     }
