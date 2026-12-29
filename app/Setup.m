@@ -150,7 +150,7 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME, STORAGE } Page;
 @property(nonatomic) UIProgressView *bar;
 @property(nonatomic) NSString *problem, *drawn, *copied;
 @property(nonatomic) NSTimer *watch;
-@property(nonatomic) NSUInteger checkGeneration;
+@property(nonatomic) NSUInteger checkGeneration, measureGeneration;
 @property(nonatomic) int vpn;  // 1 on, 0 off, -1 not known yet
 @property(nonatomic) bool busy, copying, started, starting, asking, broken, looking;
 @property(nonatomic) bool signedStart, prepare, downloadingSigned;
@@ -553,10 +553,15 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME, STORAGE } Page;
 - (void)measure {
     self.stored = nil;
     [self refresh];
+    NSUInteger generation = ++self.measureGeneration;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSArray *all = storage_list();
         long long space = storage_free();
-        dispatch_async(dispatch_get_main_queue(), ^{ self.stored = all; self.space = space; [self refresh]; });
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (generation != self.measureGeneration) return;
+            self.stored = all; self.space = space;
+            [self refresh];
+        });
     });
 }
 - (void)clear:(NSDictionary *)item {

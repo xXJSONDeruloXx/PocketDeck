@@ -49,13 +49,73 @@ static NSArray<NSString *> *inside(NSString *at) {
     return a;
 }
 
-// As Steam does it, a game's folder keeps what the game wrote after it was installed. Without a time it was never installed completely.
-static void clear_game(NSString *at, time_t installed) {
-    if (!installed) return clear(@[at]);
+// Steam's list of the files of one installed part of a game (a protocol buffer: field 1 of each entry is the path), nil if it is not there or not readable
+static bool number_at(const uint8_t **p, const uint8_t *end, uint64_t *n) {
+    *n = 0;
+    for (int shift = 0; *p < end && shift < 64; shift += 7) {
+        uint8_t b = *(*p)++;
+        *n |= (uint64_t)(b & 127) << shift;
+        if (!(b & 128)) return true;
+    }
+    return false;
+}
+static bool each(const uint8_t *p, const uint8_t *end, bool (^field)(uint64_t number, const uint8_t *data, uint64_t value)) {
+    while (p < end) {
+        uint64_t key, n;
+        if (!number_at(&p, end, &key)) return false;
+        int kind = key & 7;
+        if (kind == 1 || kind == 5) n = kind == 1 ? 8 : 4;
+        else if ((kind && kind != 2) || !number_at(&p, end, &n)) return false;
+        if (kind && n > (uint64_t)(end - p)) return false;
+        if (!field(key >> 3, kind == 2 ? p : NULL, n)) return false;
+        if (kind) p += n;
+    }
+    return true;
+}
+static NSArray<NSString *> *files_of(NSString *list) {
+    NSData *d = [NSData dataWithContentsOfFile:list];
+    const uint8_t *p = d.bytes, *end = p + d.length;
+    NSMutableArray *files = [NSMutableArray new];
+    bool plain_names = false, any = false;
+    for (uint32_t head[2]; end - p >= 8; p += head[1]) {
+        memcpy(head, p, 8); p += 8;
+        if (head[1] > (size_t)(end - p)) return nil;
+        if (head[0] == 0x71F617D0) any = each(p, p + head[1], ^bool(uint64_t n, const uint8_t *entry, uint64_t size) {
+            return n != 1 || !entry || each(entry, entry + size, ^bool(uint64_t n, const uint8_t *name, uint64_t size) {
+                NSString *s = n == 1 && name ? [[NSString alloc] initWithBytes:name length:size encoding:NSUTF8StringEncoding] : nil;
+                if (s) [files addObject:[s stringByReplacingOccurrencesOfString:@"\\" withString:@"/"].lowercaseString];
+                return n != 1 || s;
+            });
+        });
+        else if (head[0] == 0x1F4812BE) {
+            __block bool encrypted = false;
+            plain_names = each(p, p + head[1], ^bool(uint64_t n, const uint8_t *data, uint64_t value) { encrypted |= n == 4 && value; return true; }) && !encrypted;
+        }
+    }
+    return any && plain_names ? files : nil;
+}
+static NSSet<NSString *> *installed_files(NSString *manifest) {
+    NSMutableSet *all = [NSMutableSet new];
+    NSRange from = [manifest rangeOfString:@"\"InstalledDepots\""];
+    if (from.location == NSNotFound) return all;
+    NSRange to = [manifest rangeOfString:@"\n\t}" options:0 range:NSMakeRange(NSMaxRange(from), manifest.length - NSMaxRange(from))];
+    if (to.location == NSNotFound) return nil;
+    NSRegularExpression *part = [NSRegularExpression regularExpressionWithPattern:@"\"(\\d+)\"\\s*\\{\\s*\"manifest\"\\s+\"(\\d+)\"" options:0 error:nil];
+    for (NSTextCheckingResult *m in [part matchesInString:manifest options:0 range:NSMakeRange(from.location, to.location - from.location)]) {
+        NSArray *files = files_of(steam([NSString stringWithFormat:@"depotcache/%@_%@.manifest", [manifest substringWithRange:[m rangeAtIndex:1]], [manifest substringWithRange:[m rangeAtIndex:2]]]));
+        if (!files) return nil;
+        [all addObjectsFromArray:files];
+    }
+    return all;
+}
+// As when Steam uninstalls it, a game's folder keeps what Steam did not put there: a few games have their saves in it.
+static void clear_game(NSString *at, NSSet<NSString *> *files) {
+    if (!files) return clear(@[at]);
+    size_t skip = strlen(at.fileSystemRepresentation) + 1;
     FTS *tree = fts_open((char *[]){(char *)at.fileSystemRepresentation, NULL}, FTS_PHYSICAL | FTS_NOCHDIR, NULL);
-    for (FTSENT *e; tree && (e = fts_read(tree));) {
+    for (FTSENT *e; tree && (e = fts_read(tree));) @autoreleasepool {
         if (e->fts_info == FTS_DP) rmdir(e->fts_accpath);  // only an empty one goes
-        else if (e->fts_info == FTS_SL || e->fts_info == FTS_SLNONE || (e->fts_info == FTS_F && e->fts_statp->st_mtime <= installed)) unlink(e->fts_accpath);
+        else if (e->fts_info == FTS_SL || e->fts_info == FTS_SLNONE || (e->fts_info == FTS_F && [files containsObject:@(e->fts_path + skip).lowercaseString])) unlink(e->fts_accpath);
     }
     if (tree) fts_close(tree);
 }
@@ -83,6 +143,7 @@ NSArray<NSDictionary *> *storage_list(void) {
     NSMutableArray *all = [NSMutableArray new];
     NSMutableSet *seen = [NSMutableSet new], *folders = [NSMutableSet setWithObject:@"steam controller configs"], *twice = [NSMutableSet new], *apps = [NSMutableSet new];
     NSMutableDictionary *games = [NSMutableDictionary new];
+    bool unknown = false;  // which folder a game is in
     long long needed = size([valve_now() arrayByAddingObjectsFromArray:@[folder(NSDocumentDirectory, @"windows"), folder(NSApplicationSupportDirectory, @"windows-classic")]], seen);
 
     for (NSString *f in names(steam(@"steamapps"))) {
@@ -90,24 +151,28 @@ NSArray<NSDictionary *> *storage_list(void) {
         NSString *id = [f.stringByDeletingPathExtension substringFromIndex:12];
         if (!number(id)) continue;
         [apps addObject:id];
-        NSString *manifest = [NSString stringWithContentsOfFile:[steam(@"steamapps") stringByAppendingPathComponent:f] encoding:NSUTF8StringEncoding error:nil], *dir = value(manifest ?: @"", @"installdir");
-        if (!plain(dir)) continue;
+        NSString *at = [steam(@"steamapps") stringByAppendingPathComponent:f];
+        NSString *manifest = [NSString stringWithContentsOfFile:at encoding:NSUTF8StringEncoding error:nil] ?: [NSString stringWithContentsOfFile:at encoding:NSISOLatin1StringEncoding error:nil] ?: @"";
+        NSString *dir = value(manifest, @"installdir");
+        if (!plain(dir)) { unknown = true; continue; }
         if ([folders containsObject:dir.lowercaseString]) [twice addObject:dir.lowercaseString];
         [folders addObject:dir.lowercaseString];
-        games[id] = @[value(manifest, @"name") ?: dir, dir, @(value(manifest, @"LastUpdated").longLongValue)];
+        games[id] = @[value(manifest, @"name") ?: dir, dir, manifest];
     }
     for (NSString *id in games) {
         NSString *name = games[id][0], *common = [steam(@"steamapps/common") stringByAppendingPathComponent:games[id][1]];
-        time_t installed = [games[id][2] longLongValue];
+        NSSet *files = installed_files(games[id][2]);
+        bool unfinished = value(games[id][2], @"LastUpdated").longLongValue == 0;
         bool with_another = [twice containsObject:[games[id][1] lowercaseString]], tool = [name hasPrefix:@"Proton"] || [name hasPrefix:@"Steam Linux Runtime"] || [name hasPrefix:@"Steamworks Common"];
         NSMutableArray *rest = [NSMutableArray new];
         for (NSString *d in @[@"steamapps/downloading", @"steamapps/shadercache", @"steamapps/workshop/content", @"steamapps/workshop/downloads"]) [rest addObject:[steam(d) stringByAppendingPathComponent:id]];
         NSString *manifest = steam([NSString stringWithFormat:@"steamapps/appmanifest_%@.acf", id]), *workshop = steam([NSString stringWithFormat:@"steamapps/workshop/appworkshop_%@.acf", id]);
-        [all addObject:item(GAMES, name, tool ? @"Steam gets it again for the next Windows game" : nil, tool ? @"Delete" : @"Delete the game. Its saves stay.", size([rest arrayByAddingObject:common], seen), ^{
+        [all addObject:item(GAMES, name, tool ? @"Steam gets it again for the next Windows game" : unfinished ? @"Not downloaded completely" : nil,
+                             tool ? @"Delete" : files ? @"Delete the game. Its saves stay." : @"Delete the game, with any saves in its own folder", size([rest arrayByAddingObject:common], seen), ^{
             // The manifest first: what is left if this ends early is then not taken for an installed game.
             if (unlink(manifest.fileSystemRepresentation)) return;
             clear([rest arrayByAddingObject:workshop]);
-            if (!with_another) clear_game(common, installed);
+            if (!with_another) clear_game(common, files);
             shell_note("storage: app %s deleted", id.UTF8String);
         })];
     }
@@ -115,7 +180,7 @@ NSArray<NSDictionary *> *storage_list(void) {
         [all addObject:item(GAMES, name, @"Not from Steam", @"Delete the game and its files", size(@[folder(NSDocumentDirectory, [@"Games" stringByAppendingPathComponent:name])], seen), ^{ own_game_remove(name); })];
 
     for (NSString *dir in names(steam(@"steamapps/common"))) {
-        if ([folders containsObject:dir.lowercaseString] || [dir hasPrefix:@"."]) continue;
+        if (unknown || [folders containsObject:dir.lowercaseString] || [dir hasPrefix:@"."]) continue;
         NSString *at = [steam(@"steamapps/common") stringByAppendingPathComponent:dir];
         [all addObject:item(OTHER, [@"Rest of " stringByAppendingString:dir], @"No longer installed. A few games keep saves there.", @"Delete, with any saves in it", size(@[at], seen), ^{ clear(@[at]); })];
     }
