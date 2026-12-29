@@ -110,6 +110,17 @@ public:
     std::map<uint32_t, unsigned> order; // CodeBlock node -> position
     std::vector<std::pair<uint64_t, unsigned>> returns; // address and position of the blocks that calls return to
     unsigned blocks = 0, here = 0, nest = 0;
+    // The open labels, outermost first: a block's position for the label that ends where it begins, ~position for the loop that begins with it, or one of these.
+    static constexpr int kLeave = 1 << 30, kDispatch = kLeave + 1;
+    std::vector<int> labels;
+    std::vector<int> loopEnd; // the last block of the loop that begins with this one, -1 for none. Loops that are entered in the middle have none: they go through the dispatcher.
+    std::vector<int> level;        // the innermost loop around each block, by its first block, which is not in its own; -1 for none
+    void label(int l) { for (size_t i = labels.size(); i--;) if (labels[i] == l) { c.uleb(labels.size() - 1 - i + nest); return; } fail("a jump without a label"); c.uleb(0); }
+    void label(int l, unsigned inside) { nest += inside; label(l); nest -= inside; }
+    void open(int l) { op(l < 0 ? Loop : Block); c.u8(0x40); labels.push_back(l); }
+    void openLevel(int loop, unsigned first, unsigned last) { for (unsigned b = last + 1; b-- > first;) if (level[b] == loop) open(int(b)); }
+    void close() { op(End); labels.pop_back(); }
+    void findLoops(const std::vector<std::pair<unsigned, unsigned>> &jumps);
     bool ended = false, leaves = false;
     bool ordered = false; // no guest memory access since the last fence
 
@@ -600,7 +611,7 @@ public:
     void leave(uint32_t reason, unsigned inside = 0) {
         pack(); set(f.nzcv());
         i32(reason); set(pcLocal);
-        op(Br); c.uleb((looped ? blocks - here : 0) + nest + inside);
+        op(Br); label(kLeave, inside);
         ended = leaves = true;
     }
     void leaving() {
@@ -634,7 +645,7 @@ public:
         loadXmm();
         loadFlags();
         i32(block); set(pcLocal);
-        op(Br); c.uleb(blocks - 1 - here + nest + 1);
+        op(Br); label(kDispatch, 1);
         op(End);
         for (unsigned i = 0; i < f.regs() + 2; i++) get(i);
         get(flags);
@@ -676,15 +687,16 @@ public:
     void jump(OrderedNodeWrapper block) {
         unsigned to = order.at(block.ID().Value);
         if (to != here && (walks[to] || walks[here])) barrier();
-        if (to > here) { op(Br); c.uleb(to - here - 1 + nest); return; }
-        i32(to); set(pcLocal);
+        if (to > here) { op(Br); label(int(to)); return; }
+        const int back = loopEnd[to] >= int(here) ? ~int(to) : kDispatch;
+        if (back == kDispatch) { i32(to); set(pcLocal); }
         const auto *b = ir.GetOp<IROp_CodeBlock>(block);
         if (!b->GuestEntryOffset && !b->EntryPoint && to) { // FEX's own loop inside one instruction: it ends, and has no address to go on from
-            op(Br); c.uleb(blocks - 1 - here + nest);
+            op(Br); label(back);
             return;
         }
         // A loop inside the region polls too.
-        f.state(); f.mem(I32Load, EXTRA(poll)); op(I32Eqz); op(BrIf); c.uleb(blocks - 1 - here + nest);
+        f.state(); f.mem(I32Load, EXTRA(poll)); op(I32Eqz); op(BrIf); label(back);
         Val at; at.k = true; at.t = I64;
         at.c = start(b);
         rip(at);
@@ -758,13 +770,44 @@ void Emitter::visit(Ref node, const IROp_Header *h) {
     fail(std::string(GetName(h->Op)).c_str());
 }
 
+// Which loops can be loops of WebAssembly: those entered at their first block only.
+void Emitter::findLoops(const std::vector<std::pair<unsigned, unsigned>> &jumps) {
+    std::vector<int> last(blocks, -1);
+    for (auto [from, to] : jumps) if (to <= from) last[to] = std::max(last[to], int(from));
+    for (bool again = true; again;) { // one that begins in another ends in it
+        again = false;
+        for (unsigned a = 0; a < blocks; a++) for (int b = int(a) + 1; b <= last[a]; b++) if (last[b] > last[a]) { last[a] = last[b]; again = true; }
+    }
+    std::vector<bool> dispatched(blocks); // blocks that the dispatcher goes to
+    for (auto [at, block] : returns) dispatched[block] = true;
+    for (bool again = true; again;) {
+        again = false;
+        for (unsigned a = 0; a < blocks; a++) {
+            if (last[a] < 0) continue;
+            const auto inside = [&](unsigned b) { return b > a && int(b) <= last[a]; };
+            bool good = std::none_of(jumps.begin(), jumps.end(), [&](auto j) { return inside(j.second) && !inside(j.first) && j.first != a; });
+            for (unsigned b = a + 1; good && int(b) <= last[a]; b++) good = !dispatched[b];
+            if (!good) { last[a] = -1; dispatched[a] = again = true; }
+        }
+    }
+    loopEnd = last;
+    level.assign(blocks, -1);
+    for (unsigned a = 0; a < blocks; a++) { // inner ones come later and win
+        if (last[a] < 0) continue;
+        for (int b = int(a) + 1; b <= last[a]; b++) level[b] = int(a);
+    }
+}
+
 void Emitter::scan() {
+    std::vector<std::pair<unsigned, uint32_t>> goes;
     for (auto [block, header] : ir.GetBlocks()) {
         const auto *b = header->C<IROp_CodeBlock>();
         if (blocks && b->EntryPoint) returns.emplace_back(start(b), blocks);
         order[ir.GetID(block).Value] = blocks++;
         for (auto [node, h] : ir.GetCode(block)) {
             if (h->Op == OP_JUMP || h->Op == OP_CONDJUMP) looped = true;
+            if (h->Op == OP_JUMP) goes.emplace_back(blocks - 1, h->C<IROp_Jump>()->TargetBlock.ID().Value);
+            else if (h->Op == OP_CONDJUMP) for (auto to : {h->C<IROp_CondJump>()->TrueBlock, h->C<IROp_CondJump>()->FalseBlock}) goes.emplace_back(blocks - 1, to.ID().Value);
             if (h->Op == OP_LOADREGISTER) {
                 auto o = h->C<IROp_LoadRegister>();
                 if (o->Class == RegClass::FPR) xmmUsed |= 1u << o->Reg;
@@ -776,6 +819,9 @@ void Emitter::scan() {
     }
     xmmUsed |= xmmStored;
     looped |= blocks > 1;
+    std::vector<std::pair<unsigned, unsigned>> jumps;
+    for (auto [from, to] : goes) jumps.emplace_back(from, order.at(to));
+    findLoops(jumps);
     for (auto [block, header] : ir.GetBlocks()) walks.push_back(!walks.empty() && !header->C<IROp_CodeBlock>()->EntryPoint && walking(block));
 }
 
@@ -886,18 +932,21 @@ bool Emitter::run(Bytes &out, std::vector<Reloc> &relocs) {
     for (int i = 0; i < 16; i++) if (xmmUsed >> i & 1) xl[i] = local(V128);
     loadXmm();
     loadFlags();
-    op(Block); c.u8(0x40);
+    open(kLeave);
     if (looped) {
-        op(Loop); c.u8(0x40);
-        for (unsigned i = 1; i < blocks; i++) { op(Block); c.u8(0x40); }
-        op(Block); c.u8(0x40);
+        op(Loop); c.u8(0x40); labels.push_back(kDispatch);
+        openLevel(-1, 0, blocks - 1);
         get(pcLocal); op(BrTable); c.uleb(blocks - 1);
-        for (unsigned i = 0; i < blocks; i++) c.uleb(i);
-        op(End);
+        for (unsigned i = 0; i < blocks; i++) label(level[i] < 0 ? int(i) : 0); // nothing goes to the middle of a loop
     }
     for (auto &p : pool) p = {};
     for (auto [block, header] : ir.GetBlocks()) {
         for (auto &p : pool) p.used = 0;
+        if (looped) {
+            while (labels.back() < 0 && loopEnd[~labels.back()] < int(here)) close();
+            close(); // the label of this block
+            if (loopEnd[here] >= 0) { open(~int(here)); openLevel(int(here), here + 1, unsigned(loopEnd[here])); }
+        }
         std::fill(vals.begin(), vals.end(), Val{});
         x87.clear();
         for (auto &x : xv) x = {};
@@ -917,10 +966,10 @@ bool Emitter::run(Bytes &out, std::vector<Reloc> &relocs) {
             }
         }
         if (!ended) op(Unreachable);
-        if (++here < blocks) op(End);
+        here++;
     }
-    if (looped) { op(End); op(Unreachable); }
-    op(End);
+    while (labels.size() > 1) { close(); op(Unreachable); }
+    close();
     if (leaves) leaving(); else op(Unreachable);
     op(End);
     Bytes body;
