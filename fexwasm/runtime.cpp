@@ -53,10 +53,11 @@ uint32_t Native::fresh(uint8_t *out, uint32_t room, bool &more) {
     }
     lastTouched = all.work.touched;
     while (!pending.empty()) {
-        if (length + kMaxChunk > room) { more = true; break; }
         const uint32_t unit = pending.back();
+        // A stale mapping needs no wire space or acknowledgement.
+        if (state[unit] != Fresh) { pending.pop_back(); continue; }
+        if (length + kMaxChunk > room) { more = true; break; }
         pending.pop_back();
-        if (state[unit] != Fresh) continue;
         if (uint32_t s = all.slotOf[unit]) all.release(s - 1);
         if (!pinned(unit)) watch(unit); // first, so that a write during the copy is noticed
         else if (!all.touchLocked(unit)) continue;
@@ -100,7 +101,8 @@ void Runtime::accessLocked(uint32_t unit, bool readable) {
     } else if (state == Native::Unknown) {
         state = Native::Fresh;
         sync.pins[unit] = kind == Unit::Pinned;
-        sync.pending.push_back(unit);
+        // An unmap can leave this exact unit at the top until the next scan.
+        if (sync.pending.empty() || sync.pending.back() != unit) sync.pending.push_back(unit);
     } else if (state == Native::Known && !sync.pinned(unit) && (!sync.slotOf[unit] || sync.slots[sync.slotOf[unit] - 1].closing)) sync.watch(unit);
 }
 void Runtime::shared(uint32_t address, uint64_t size, bool on) {
