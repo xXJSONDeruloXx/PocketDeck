@@ -57,7 +57,7 @@ int main(void) { @autoreleasepool {
     put(receipt);
     NSString *hash = [@"a" stringByPaddingToLength:64 withString:@"a" startingAtIndex:0];
     NSMutableDictionary *packages = [NSMutableDictionary new];
-    for (NSString *name in @[FOR_WINDOWS, @"bins_client_osx", @"steamui_websrc_all", @"resources_all"]) {
+    for (NSString *name in @[FOR_WINDOWS, @"bins_osx", @"bins_client_osx", @"webkit_osx", @"webhelpers_osx", @"steamui_websrc_all", @"resources_all"]) {
         packages[name] = @[[name stringByAppendingString:@".zip.test"], hash, @42];
         put(at(@"42", [name stringByAppendingString:@"/sample"]));
         if (![hash writeToFile:at(@"42", [@"have/" stringByAppendingString:name]) atomically:YES encoding:NSUTF8StringEncoding error:nil]) abort();
@@ -83,6 +83,17 @@ int main(void) { @autoreleasepool {
     int mismatch = valve_pinned_here() || valve_local(steam, false) != nil;
     if (![real writeToFile:note atomically:YES encoding:NSUTF8StringEncoding error:nil]) abort();
     printf("missingPackage=%d wrongDigest=%d\n", stale, mismatch);
+    int incomplete = 0;
+    NSString *manifest = [base stringByAppendingPathComponent:@"steam-packages"];
+    for (NSString *key in @[FOR_WINDOWS, @"bins_osx", @"bins_client_osx", @"webkit_osx", @"webhelpers_osx", @"steamui_websrc_all"]) {
+        NSMutableDictionary *partial = packages.mutableCopy;
+        [partial removeObjectForKey:key];
+        NSData *bad = [NSJSONSerialization dataWithJSONObject:@{@"packages":partial, @"version":@"42"} options:0 error:nil];
+        if (![bad writeToFile:manifest atomically:YES]) abort();
+        if (valve_pinned_here() || valve_local(steam, false) || valve_download_pinned(^(double part) {})) ++incomplete;
+    }
+    if (![data writeToFile:manifest atomically:YES]) abort();
+    printf("incompleteAccepted=%d\n", incomplete);
     int repaired = valve_pinned_here() && valve_local(steam, false) && valve_here();
     printf("ready=%d selected=%d missingReceipt=%d repaired=%d\n", ready, started, missing, repaired);
     if (![FM removeItemAtPath:folder error:nil]) abort();
@@ -93,5 +104,5 @@ int main(void) { @autoreleasepool {
         [FM fileExistsAtPath:[folder stringByAppendingPathComponent:@"legacycompat/sample.txt"]];
     printf("offline=%d recovery=%d downloads=%d\n", refused, recovered, attempts);
     if (![FM removeItemAtPath:base error:nil]) abort();
-    return ready || started || missing || stale || mismatch || !repaired || !refused || !recovered || attempts != 2;
+    return incomplete || ready || started || missing || stale || mismatch || !repaired || !refused || !recovered || attempts != 2;
 }}

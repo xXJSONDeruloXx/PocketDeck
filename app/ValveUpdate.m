@@ -300,8 +300,10 @@ static NSDictionary *pinned_packages(NSString *v) {
     NSDictionary *manifest = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
     if (!v.length || ![manifest isKindOfClass:NSDictionary.class] || ![manifest[@"version"] isEqual:v]) return nil;
     NSDictionary *packages = manifest[@"packages"];
-    if (![packages isKindOfClass:NSDictionary.class] || !packages[@"steamui_websrc_all"] ||
-        !packages[@"bins_client_osx"] || !packages[FOR_WINDOWS]) return nil;
+    if (![packages isKindOfClass:NSDictionary.class]) return nil;
+    // Require the same core inventory as tools/pin_steam.py before downloading or launching.
+    for (NSString *key in @[FOR_WINDOWS, @"bins_osx", @"bins_client_osx", @"webkit_osx", @"webhelpers_osx", @"steamui_websrc_all"])
+        if (!packages[key]) return nil;
     for (NSString *name in packages) {
         NSArray *p = packages[name];
         if (![p isKindOfClass:NSArray.class] || p.count != 3 || ![p[0] isKindOfClass:NSString.class] ||
