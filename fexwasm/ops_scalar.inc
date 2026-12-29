@@ -463,7 +463,7 @@ bool Emitter::scalarOps(Ref node, const IROp_Header *h) {
         op(I32Eqz); op(I32Eqz); op(I64ExtendI32U); def(id, I64);
         return true;
     }
-    case OP_EXITFUNCTION: exitTo(h->C<IROp_ExitFunction>()->NewRIP); return true;
+    case OP_EXITFUNCTION: exitTo(h->C<IROp_ExitFunction>()); return true;
     case OP_SYSCALL: leave(Syscall); return true;
     case OP_BREAK: {
         auto o = h->C<IROp_Break>();

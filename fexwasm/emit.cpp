@@ -13,6 +13,7 @@ using State = FEXCore::Core::CPUState;
 
 namespace fexwasm {
 static_assert(sizeof(State) <= kExtra);
+constexpr uint32_t kThrough = ~0u; // Reloc::Function: the lookup for calls
 constexpr uint32_t kNZCV = offsetof(State, flags) + FEXCore::X86State::RFLAG_NZCV_LOC;
 constexpr uint32_t extra(size_t field) { return kExtra + uint32_t(field); }
 #define EXTRA(f) extra(offsetof(Extra, f))
@@ -26,10 +27,10 @@ struct Code : Bytes {
         u8(0);
     }
     static unsigned jumpSize(bool is64) { return is64 ? 11 : 6; } // of the argument
-    void jump(uint32_t ordinal, bool is64) {
+    void jump(uint32_t ordinal, bool is64, uint8_t how = ReturnCall) {
         relocs.push_back({size(), Reloc::Jump, ordinal});
         for (unsigned i = 0; i < jumpSize(is64); i++) u8(0);
-        u8(ReturnCall);
+        u8(how);
         for (int i = 0; i < 5; i++) u8(0);
     }
 };
@@ -543,6 +544,9 @@ public:
     void loadXmm() {
         for (int i = 0; i < 16; i++) if (xmmUsed >> i & 1) { f.state(); smem(0, offsetof(State, xmm) + i * 16); set(xl[i]); }
     }
+    void loadFlags() {
+        for (int i = 0; i < 4; i++) { get(f.nzcv()); i32(31 - i); op(I32ShrU); if (i) { i32(1); op(I32And); } set(fl[i]); }
+    }
     void saveXmm() {
         for (int i = 0; i < 16; i++) if (xmmStored >> i & 1) { f.state(); get(xl[i]); smem(11, offsetof(State, xmm) + i * 16); }
     }
@@ -563,9 +567,37 @@ public:
         f.state(); push(v, true); f.mem(I64Store, offsetof(State, rip));
     }
     bool stale = false; // the next exit reports changed code
-    void exitTo(OrderedNodeWrapper to) {
+    // A call whose return address is a block of this region. The callee leaves the registers in the state, as every exit does, and tells where to go on.
+    // When that is not here, this function returns too, down to the one that waits for the address or to enter().
+    void callAndGoOn(const Val &v, bool direct, uint32_t ordinal, uint64_t back, unsigned block) {
+        const uint32_t depth = local(I32), flags = local(I32);
+        pack(); set(flags);
+        f.state(); f.mem(I32Load, EXTRA(depth)); tee(depth); i32(kDepth); op(I32LtU);
+        op(If); c.u8(0x40);
+        f.state(); get(depth); i32(1); op(I32Add); f.mem(I32Store, EXTRA(depth));
+        for (unsigned i = 0; i < f.regs() + 2; i++) get(i);
+        get(flags);
+        if (direct) c.jump(ordinal, is64, Call);
+        else { push(v, is64); c.fn(Call, false, kThrough); }
+        f.state(); get(depth); f.mem(I32Store, EXTRA(depth));
+        f.state(); f.mem(I32Load, EXTRA(reason)); f.state(); f.mem(I32Load, EXTRA(poll)); op(I32Or);
+        f.state(); f.mem(I64Load, offsetof(State, rip)); i64(back); op(I64Ne); op(I32Or);
+        op(If); c.u8(0x40); op(Return); op(End);
+        f.loadInts();
+        for (unsigned i = f.params(); i--;) set(i);
+        loadXmm();
+        loadFlags();
+        i32(block); set(pcLocal);
+        op(Br); c.uleb(blocks - 1 - here + nest + 1);
+        op(End);
+        for (unsigned i = 0; i < f.regs() + 2; i++) get(i);
+        get(flags);
+    }
+    void exitTo(const IROp_ExitFunction *exit) {
+        const auto to = exit->NewRIP;
         Val v = val(to);
         if (stale) { stale = false; rip(v); return leave(Stale); }
+        if (exit->Hint == BranchHint::Return) { rip(v); return leave(Continue); }
         const bool direct = v.k;
         uint32_t ordinal = direct ? m.target(is64 ? v.c : uint32_t(v.c)) : 0;
         if (direct && ordinal <= m.index[pc]) { // a possible loop: let the runtime in when it asks
@@ -576,8 +608,17 @@ public:
             op(End);
         }
         saveXmm();
-        for (unsigned i = 0; i < f.regs() + 2; i++) get(i);
-        pack();
+        const auto here = [&] {
+            uint64_t back;
+            if (exit->Hint != BranchHint::Call || exit->CallReturnAddress.IsInvalid() || !constant(exit->CallReturnAddress, back)) return false;
+            if (!is64) back = uint32_t(back);
+            for (auto [at, block] : returns) if (at == back) { callAndGoOn(v, direct, ordinal, back, block); return true; }
+            return false;
+        };
+        if (!here()) {
+            for (unsigned i = 0; i < f.regs() + 2; i++) get(i);
+            pack();
+        }
         if (direct) c.jump(ordinal, is64);
         else { push(v, is64); c.fn(ReturnCall, false, 0); }
         ended = true;
@@ -761,7 +802,7 @@ bool Emitter::run(Bytes &out, std::vector<Reloc> &relocs) {
     for (auto &l : fl) l = local(I32);
     for (int i = 0; i < 16; i++) if (xmmUsed >> i & 1) xl[i] = local(V128);
     loadXmm();
-    for (int i = 0; i < 4; i++) { get(f.nzcv()); i32(31 - i); op(I32ShrU); if (i) { i32(1); op(I32And); } set(fl[i]); }
+    loadFlags();
     op(Block); c.u8(0x40);
     if (looped) {
         op(Loop); c.u8(0x40);
@@ -837,27 +878,32 @@ bool Module::next(uint64_t &pc, const std::function<bool(uint64_t)> &elsewhere) 
     return true;
 }
 
-// Looks the target up; without a translation it stores the registers and returns to the runtime.
-static void enterWay(Frame &f, uint32_t type, const std::function<void()> &way) { // the registers are on the stack
+static void enterWay(Frame &f, uint32_t type, const std::function<void()> &way, uint8_t how) { // the registers are on the stack
     way(); f.i32(kSlotBits); f.op(I32ShrU);
     way(); f.i32((1u << kSlotBits) - 1); f.op(I32And);
-    f.op(ReturnCallIndirect); f.c.uleb(type); f.c.uleb(0);
+    f.op(how); f.c.uleb(type); f.c.uleb(0);
 }
-static void lookup(Code &c, bool is64, uint32_t type) {
+// Leaves the entry of the lookup table for a pc in a local, and whether it is that pc's on the stack.
+static void find(Frame &f, const std::function<void()> &pc, uint32_t entry) {
+    f.state(); f.mem(I32Load, EXTRA(lookup));
+    pc(); pc(); f.i32(kLookupBits); f.op(I32ShrU); f.op(I32Xor); f.i32((1u << kLookupBits) - 1); f.op(I32And);
+    f.i32(3); f.op(I32Shl); f.op(I32Add);
+    f.mem(I64Load, 0); f.tee(entry); f.op(I32WrapI64); pc(); f.op(I32Eq);
+    f.get(entry); f.i64(32); f.op(I64ShrU); f.op(I64Eqz); f.op(I32Eqz); f.op(I32And);
+}
+// Looks the target up; without a translation it stores the registers and returns to the runtime. how: CallIndirect for calls, which WebKit does faster than a jump.
+static void lookup(Code &c, bool is64, uint32_t type, uint8_t how) {
     Frame f{c, is64};
     const uint32_t to = f.params(), entry = to + 1;
     auto pc = [&] { f.get(to); if (is64) f.op(I32WrapI64); };
     c.uleb(1); c.uleb(1); c.u8(I64);
     f.state(); f.mem(I32Load, EXTRA(poll)); f.op(I32Eqz);
     f.op(If); c.u8(0x40);
-    f.state(); f.mem(I32Load, EXTRA(lookup));
-    pc(); pc(); f.i32(kLookupBits); f.op(I32ShrU); f.op(I32Xor); f.i32((1u << kLookupBits) - 1); f.op(I32And);
-    f.i32(3); f.op(I32Shl); f.op(I32Add);
-    f.mem(I64Load, 0); f.tee(entry); f.op(I32WrapI64); pc(); f.op(I32Eq);
-    f.get(entry); f.i64(32); f.op(I64ShrU); f.op(I64Eqz); f.op(I32Eqz); f.op(I32And);
+    find(f, pc, entry);
     f.op(If); c.u8(0x40);
     for (unsigned i = 0; i < f.params(); i++) f.get(i);
-    enterWay(f, type, [&] { f.get(entry); f.i64(32); f.op(I64ShrU); f.op(I32WrapI64); });
+    enterWay(f, type, [&] { f.get(entry); f.i64(32); f.op(I64ShrU); f.op(I32WrapI64); }, how);
+    if (how == CallIndirect) f.op(Return);
     f.op(End);
     f.op(End);
     f.spillInts();
@@ -888,7 +934,7 @@ std::vector<uint8_t> Module::finish() {
     std::vector<Body> all(1);
     {
         Code c;
-        lookup(c, opt.is64, inner);
+        lookup(c, opt.is64, inner, ReturnCallIndirect);
         all[0].code = c;
     }
     std::map<uint32_t, uint32_t> number; // ordinal -> function
@@ -902,12 +948,30 @@ std::vector<uint8_t> Module::finish() {
         const uint32_t v = (number[ways[to].ordinal] - 1) | ways[to].block << kSlotBits;
         for (int i = 0; i < 4; i++) out.u8(uint8_t(v >> 8 * i));
     }
+    const uint32_t through = uint32_t(all.size());
+    {
+        Code c;
+        lookup(c, opt.is64, inner, CallIndirect);
+        all.emplace_back().code = c;
+    }
     { // the way in from JavaScript
         Code c;
         Frame f{c, opt.is64};
-        c.uleb(0);
+        c.uleb(1); c.uleb(1); c.u8(I64);
+        f.op(Loop); c.u8(0x40);
+        f.state(); f.i32(0); f.mem(I32Store, EXTRA(depth));
         f.loadInts();
-        enterWay(f, inner, [&] { f.get(0); });
+        enterWay(f, inner, [&] { f.get(0); }, CallIndirect);
+        // A return that no caller waited for comes back here, for example after a system call. Go on when its target is known.
+        f.state(); f.mem(I32Load, EXTRA(reason)); f.state(); f.mem(I32Load, EXTRA(poll)); f.op(I32Or); f.op(I32Eqz);
+        f.op(If); c.u8(0x40);
+        find(f, [&] { f.state(); f.mem(I32Load, offsetof(State, rip)); }, 1);
+        f.op(If); c.u8(0x40);
+        f.get(1); f.i64(32); f.op(I64ShrU); f.op(I32WrapI64); f.set(0);
+        f.op(Br); c.uleb(2);
+        f.op(End);
+        f.op(End);
+        f.op(End);
         f.op(End);
         Body b;
         b.code = c;
@@ -936,6 +1000,7 @@ std::vector<uint8_t> Module::finish() {
     s.uleb(all.size());
     s.uleb(indirect);
     for (size_t i = 0; i < made; i++) s.uleb(inner);
+    s.uleb(indirect);
     s.uleb(enter);
     out.section(3, s);
     if (counts) {
@@ -957,13 +1022,14 @@ std::vector<uint8_t> Module::finish() {
     for (auto &b : all) {
         for (auto &r : b.relocs) {
             const auto put = [&](size_t at, int64_t v, int n) { for (int i = 0; i < n; i++, v >>= 7) b.code[at + i] = uint8_t((v & 127) | (i < n - 1 ? 128 : 0)); };
-            if (r.kind != Reloc::Jump) { put(r.at, r.kind == Reloc::Import ? r.id : first + r.id, 5); continue; }
+            if (r.kind != Reloc::Jump) { put(r.at, r.kind == Reloc::Import ? r.id : first + (r.id == kThrough ? through : r.id), 5); continue; }
             const auto it = ways.find(pcs[r.id - 1]);
             const bool here = it != ways.end(), wide = opt.is64 && !here;
             b.code[r.at] = wide ? I64Const : I32Const;
             put(r.at + 1, here ? it->second.block : wide ? int64_t(pcs[r.id - 1]) : int32_t(pcs[r.id - 1]), wide ? 10 : 5);
             if (opt.is64 && here) for (int i = 6; i < 11; i++) b.code[r.at + i] = Nop;
-            put(r.at + Code::jumpSize(opt.is64) + 1, first + (here ? number[it->second.ordinal] : 0), 5);
+            const size_t how = r.at + Code::jumpSize(opt.is64);
+            put(how + 1, first + (here ? number[it->second.ordinal] : b.code[how] == Call ? through : 0), 5);
         }
         s.uleb(b.code.size());
         s.append(b.code);
