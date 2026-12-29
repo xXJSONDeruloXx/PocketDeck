@@ -46,11 +46,12 @@ release:
   variables:
     GIT_STRATEGY: none
   script:
-    - echo "Release $CI_COMMIT_TAG"
+    # The release step runs a description through a shell; a file keeps the backticks in the notes.
+    - printf '%s' "$CI_COMMIT_TAG_MESSAGE" > notes.md
   release:
     tag_name: $CI_COMMIT_TAG
     name: DroidDeck $CI_COMMIT_TAG
-    description: $CI_COMMIT_TAG_MESSAGE
+    description: ./notes.md
     assets:
       links:
         - name: DroidDeck.ipa
