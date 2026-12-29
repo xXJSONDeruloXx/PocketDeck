@@ -688,7 +688,15 @@ void session_end(void (*signals)(void)) {
     bool (*pages)(void) = dlsym(RTLD_SELF, "fexwasm_stop");  // fexwasm/wine/host.mm
     // A timed-out main queue block can still close channels and unmap memory.
     if (pages && !pages()) { unclean = true; return; }
-    int metal = vulkan_end() + release_objects(), files = close_files();
+    int metal = vulkan_end();
+    if (metal < 0) {
+        // A device can still reference objects and mappings owned by this session.
+        unclean = true;
+        note("windows: Vulkan shutdown incomplete; the app has to be started again");
+        return;
+    }
+    metal += release_objects();
+    int files = close_files();
     if (unclean) { note("windows: incomplete address tracking"); return; }
     uint64_t freed = free_places();
     if (unclean) { note("windows: address cleanup incomplete"); return; }

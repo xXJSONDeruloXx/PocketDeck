@@ -385,7 +385,7 @@ void *madeira_vulkan_symbol(const char *name) {
     return !strcmp(name, "vkGetInstanceProcAddr") ? first ? (void *)kosmickrisp_of_instance : (void *)vulkan_of_instance : !strcmp(name, "vkGetDeviceProcAddr") ? (void *)vulkan_of_device : NULL;
 }
 
-// When the program's threads are gone. Returns how many objects it had left.
+// When the program's threads are gone. Returns the object count, or -1 if a device may still be busy.
 int vulkan_end(void) {
     int n = 0;
     bool left = false;
@@ -406,7 +406,7 @@ int vulkan_end(void) {
             left = true;
         } else n += drop_device(&devices[i]);
     }
-    if (left) return n;  // what is left still uses the surfaces and its instance
+    if (left) return -1;  // what is left still uses the surfaces and its instance
     if (surfaces) {
         long count = CFDictionaryGetCount(surfaces);
         CFDictionaryApplyFunction(surfaces, release_surface, NULL);
