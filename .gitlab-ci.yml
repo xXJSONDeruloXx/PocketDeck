@@ -1,7 +1,7 @@
-# Opt in from Run pipeline on a branch with a Linux runner.
+# Opt in from Run pipeline or the authenticated pipeline API on a branch with a Linux runner.
 workflow:
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_BRANCH'
+    - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $CI_COMMIT_BRANCH'
 
 regression:
   image: node:24-bookworm
