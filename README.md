@@ -25,7 +25,9 @@ iPhone 15 Plus with iOS 27.3.1; no other device or version has been tried here y
    approved that code. From iOS 27 on the app does this itself, at every start:
    - Pair it with the iPhone once: Settings, Privacy & Security, Developer Mode, "Pair with DroidDeck".
    - Install [Clash Mi](https://apps.apple.com/app/clash-mi/id6744321968), a free VPN app, and connect it with the profile that DroidDeck gives it. iOS
-     accepts a debugger only from outside the iPhone, and this VPN leads from the iPhone to itself. It has to be on whenever Steam starts.
+     accepts a debugger only from outside the iPhone, and this VPN leads from the iPhone to itself. Start Steam turns it on.
+   - Without Wi-Fi, iOS refuses the unlock over mobile data. Start Steam then gives you a shortcut to add once, which switches mobile data off for about
+     20 seconds at each start. After the iPhone has restarted, the first start needs Wi-Fi.
 3. Tap Start Steam. The same screen has the options, such as starting Steam as soon as the app opens.
 
    On iOS 26, or if you prefer it, [StikDebug](https://github.com/StikDebug/StikDebug) unlocks the app instead; set it up as it explains. Start DroidDeck from
