@@ -97,12 +97,16 @@ void Runtime::accessLocked(uint32_t unit, bool readable) {
     const Unit kind = readable ? sync.hooks.kind(unit) : Unit::Private;
     if (kind == Unit::Private) {
         if (uint32_t s = sync.slotOf[unit]) sync.release(s - 1);
+        const bool queued = state == Native::Fresh;
         state = Native::Unknown;
+        // An entire range can disappear before the next scan. Pop only
+        // obsolete entries, keeping the order of all remaining mappings.
+        if (queued) while (!sync.pending.empty() && sync.state[sync.pending.back()] != Native::Fresh)
+            sync.pending.pop_back();
     } else if (state == Native::Unknown) {
         state = Native::Fresh;
         sync.pins[unit] = kind == Unit::Pinned;
-        // An unmap can leave this exact unit at the top until the next scan.
-        if (sync.pending.empty() || sync.pending.back() != unit) sync.pending.push_back(unit);
+        sync.pending.push_back(unit);
     } else if (state == Native::Known && !sync.pinned(unit) && (!sync.slotOf[unit] || sync.slots[sync.slotOf[unit] - 1].closing)) sync.watch(unit);
 }
 void Runtime::shared(uint32_t address, uint64_t size, bool on) {

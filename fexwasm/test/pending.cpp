@@ -41,5 +41,30 @@ int main() {
     auto next = sync.collect(wire.get(), kMaxChunk);
     assert(next.length == sizeof(Chunk) + kUnit && wire[sizeof(Chunk)] == 42);
     printf("queued=%zu more=%d,%d remaining=%zu\n", queued, first.more, next.more, sync.pending.size());
-    return first.more || next.more || queued != 1 || !sync.pending.empty();
+    // A scene releases several pages in ascending order. Keep a live
+    // mapping below the range and another one between obsolete entries.
+    r->access(0, false);
+    r->access(0, true);
+    const auto off = [](uint32_t) { return false; };
+    const auto on = [](uint32_t) { return true; };
+    for (unsigned i = 0; i < 4096; ++i) {
+        r->accessRange(1, 17, on);
+        r->accessRange(1, 17, off);
+    }
+    const auto remaining = sync.pending.size();
+    r->accessRange(1, 5, on);
+    r->access(2, false);
+    r->access(4, false);
+    pages[kUnit * 3] = 91;
+    auto last = sync.collect(wire.get(), kRoom);
+    assert(!last.more && last.length == 3 * (sizeof(Chunk) + kUnit));
+    unsigned index = 0;
+    for (unsigned unit : {3u, 1u, 0u}) {
+        const auto *p = wire.get() + index++ * (sizeof(Chunk) + kUnit);
+        Chunk c;
+        memcpy(&c, p, sizeof c);
+        assert(c.unit == unit && !c.blocks && p[sizeof c] == pages[unit * kUnit]);
+    }
+    printf("after ranges=%zu capacity=%zu\n", remaining, sync.pending.capacity());
+    return remaining != 1 || first.more || next.more || queued != 1 || !sync.pending.empty();
 }
