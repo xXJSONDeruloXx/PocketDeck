@@ -4,7 +4,7 @@
 
 <sub>Recorded on an iPhone 15 Plus, with waits cut short. A PC unlocked the app here in place of StikDebug. [Sharper video](docs/demo.mp4)</sub>
 
-Runs your Steam library on an iPhone, without a jailbreak and without streaming, as [DroidDeck](https://github.com/Droid-Deck/DroidDeck) does on Android.
+Runs your Steam library on an iPhone, without a jailbreak and without streaming, as [DroidDeck](https://gitlab.com/droiddeck/DroidDeck) does on Android.
 An early version: expect rough edges.
 
 At its first start the app downloads **Steam from Valve's servers**, checks it against Valve's hashes, and never changes it. Steam runs in
@@ -16,7 +16,7 @@ GPU. Both 64-bit and 32-bit games work. Nothing of Valve's is in this repository
 You need an iPhone or iPad with **iOS 26 or later** and an A15 chip or newer, about 2 GB of free space, and a free Apple ID. It is developed on an
 iPhone 15 Plus with iOS 27.3.1; no other device or version has been tried here yet.
 
-1. Get `DroidDeck.ipa` from the [releases](https://github.com/Droid-Deck/DroidDeck-iOS/releases) and install it with a sideloading tool such as
+1. Get `DroidDeck.ipa` from the [releases](https://gitlab.com/droiddeck/DroidDeck-iOS/-/releases) and install it with a sideloading tool such as
    [iloader](https://github.com/nab138/iloader) or SideStore. With a free Apple ID it has to be renewed every 7 days. Games need the app to have Apple's
    "Increased Memory Limit" right. iloader gives it; without it the app says that games can't run, and on an iPhone with less memory Steam may not start either.
    Inside LiveContainer the app doesn't start.
@@ -31,7 +31,7 @@ iPhone 15 Plus with iOS 27.3.1; no other device or version has been tried here y
    On iOS 26, or if you prefer it, [StikDebug](https://github.com/StikDebug/StikDebug) unlocks the app instead; set it up as it explains. Start DroidDeck from
    its own icon, not from StikDebug's list, and choose no script for it there: the app brings its own. Other stores' ways to turn on JIT are not known to work.
 
-If the app or a game can't start, it says so. "Share the log" there has what an [issue](https://github.com/Droid-Deck/DroidDeck-iOS/issues) needs.
+If the app or a game can't start, it says so. "Share the log" there has what an [issue](https://gitlab.com/droiddeck/DroidDeck-iOS/-/issues) needs.
 Your Steam login name and number are taken out of it.
 After a crash with no such message, open DroidDeck again and press Share under Help before you start Steam. If the whole app closed, add the newest report
 that starts with `DroidDeck-` from Settings > Privacy & Security > Analytics & Improvements > Analytics Data.
