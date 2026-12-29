@@ -19,6 +19,7 @@ import capstone
 KEY = 511
 PAGE = 0x4000
 MAGIC = b"DDsc"
+ROOM = struct.pack("<I", 0xD4201B80)  # a breakpoint that nothing runs into; at the end of the code it stands for free room, see WebCpu.inc
 A64 = capstone.Cs(capstone.CS_ARCH_ARM64, capstone.CS_MODE_ARM)
 A64.detail = True
 
@@ -155,7 +156,10 @@ def convert(data, name):
         if w >> 24 in (0x18, 0x1C, 0x98, 0x58, 0x5C, 0x9C):
             to = i + ((w >> 5 & 0x7FFFF) ^ 0x40000) - 0x40000
             literal.update(range(to, to + {0x58: 2, 0x5C: 2, 0x9C: 4}.get(w >> 24, 1)))
-    free = (last[2] - rva + last[1] + 15) & ~15
+    free = last[2] - rva + last[1]
+    while free >= 4 and body[free - 4 : free] == ROOM:
+        free -= 4
+    free = (free + 15) & ~15
     for i, w in enumerate(code_words):
         if i in literal:
             continue
