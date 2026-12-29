@@ -134,9 +134,23 @@ void Link::sendEmpty(uint32_t kind) {
     m.changes = m.ticket = m.after = m.extra = 0;
     send(kind);
 }
+bool Link::arrived() {
+    const uint8_t *at = channel + kHalf;
+    const Message m = in();
+    if (checksumWords(at, 15, kLarge) == m.check) return true;
+    uint32_t h = 0;
+    if (m.changes || !(m.kind == Install || m.kind == Forget || m.kind == Part || m.kind == Query)) {
+        if (m.changes > kOnce) return false;
+        h = checksum(at + 64, kState, h);
+        if (m.changes) h = checksum(at + kBody, m.changes, h);
+        h = checksumWords(at + 64 + kState, kExtraSize / 4, h);
+    }
+    return checksumWords(at, 15, h) == m.check;
+}
 void Link::receive() {
     auto &memory = runtime.memory();
     for (uint32_t spins = 0; __atomic_load_n(&in().sequence, __ATOMIC_ACQUIRE) != sequence; spins++) memory.hooks.pause(spins, index);
+    while (!arrived()) std::atomic_thread_fence(std::memory_order_acquire); // the rest of the write takes less than a microsecond
     answered = micros();
     const Message m = in();
     memory.apply(channel + kHalf + kBody, m.changes, m.ticket, m.after);

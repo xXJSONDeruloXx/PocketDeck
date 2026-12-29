@@ -153,6 +153,7 @@ private:
     void send(uint32_t kind);
     void sendEmpty(uint32_t kind);
     void receive();
+    bool arrived(); // whether all of the message is there, and not only its sequence
     Step finish(uint8_t *state, uint32_t size);
 };
 }

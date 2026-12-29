@@ -215,12 +215,29 @@ struct Message {
                        // From the web: microseconds in guest code, and in extra those of finding the changes
     uint32_t calls;    // from the web: bytes of the native calls that come before the reason, at kBody + kRoom. After Install: of the units that went.
     uint32_t work[5];  // from the web: Sync::Work
+    uint32_t check;    // from the web: see checksum()
 };
 enum Installed : uint32_t { Done, Shrunk, Failed }; // Shrunk: there was no room, and the worker let go of others
 enum Kind : uint32_t { Run = 16, Install, Part, Quit, Query, Forget }; // apart from the reasons in emit.h. // Query: CPUID or XGETBV of `table`, `count`, answered at kBody
 constexpr uint32_t kState = 3072;               // bytes of CPU state in every message, at offset 64
+constexpr uint32_t kExtraSize = 96;             // and behind them the emitter's Extra
 constexpr uint32_t kBody = 4096, kHalf = 4u << 20; // the app's message starts at 0, the web's at kHalf
 constexpr uint32_t kRoom = 1u << 20;               // most change records in one message; the extra bytes follow them
+
+// A write to the file takes a worker 4.6 us on an iPhone 15 Plus, whatever its size, and no order holds within one. So a message comes in one write with a
+// checksum, and has arrived when that is right. A large one comes before its sequence instead, and has a checksum of the header alone, which begins with kLarge.
+// reply() in worker.mjs does the other half.
+constexpr uint32_t kOnce = 32768, kLarge = 1; // most change records in one write
+inline uint32_t checksum(const uint8_t *p, uint32_t size, uint32_t h) { // size: a multiple of 16
+    typedef uint32_t V4 __attribute__((vector_size(16), aligned(1), may_alias));
+    V4 s = {h, 1, 2, 3};
+    for (uint32_t i = 0; i < size; i += 16) s = (s << 7 | s >> 25) + *(const V4 *)(p + i);
+    return ((s[0] * 31 + s[1]) * 31 + s[2]) * 31 + s[3];
+}
+inline uint32_t checksumWords(const uint8_t *p, uint32_t count, uint32_t h) {
+    for (uint32_t i = 0, w; i < count; i++) { memcpy(&w, p + i * 4, 4); h = h * 31 + w; }
+    return h;
+}
 
 // The top of the shared WebAssembly memory.
 constexpr uint32_t kTwins = 0xF0000000, kTwinSlots = 7168;

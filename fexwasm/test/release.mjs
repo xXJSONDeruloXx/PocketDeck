@@ -28,7 +28,7 @@ await run(0, memory, helpers, {
         else words[0] = unit;
     },
     write(view, at) {
-        if (view.length !== 4 || at !== 4 << 20) return;
+        if (at !== 4 << 20) return;
         ++index;
         if (index === 3) assert.ok(units.has(1)); // unlink only
         if (index === 4) assert.deepEqual(dropped, [1]);
