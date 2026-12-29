@@ -1,0 +1,251 @@
+"""Ready-made pieces of ARM64 code, for running FEX's output where no new code may be made.
+
+gen.py <out.S> <most sequences> <32|64>=<file with code words, 0 between runs> ...
+
+FEX's code stays data. Each of its instructions has a cell: the piece that does it, and a number the piece may need. A piece is the
+instruction itself and a jump to the piece of the next cell, so FEX's registers and flags are the real ones. Only two are taken from FEX: the
+position (a cell's address) and a scratch register. See pieces.cpp.
+"""
+import collections
+import struct
+import sys
+
+REGISTERS = {32: (29, 17), 64: (23, 24)}  # position, scratch; also in pieces.cpp and FEX's Arm64Emitter.cpp
+LONGEST = 6
+COND = "eq ne hs lo mi pl vs vc hi ls ge lt gt le al nv".split()
+
+
+def is_control(w):
+    return (w & 0x7c000000 == 0x14000000 or w & 0xfe000000 == 0x54000000 or w & 0x7c000000 == 0x34000000 or w & 0xfe000000 == 0xd6000000)
+
+
+def key(w):
+    """The word without the number that the cell has instead. pieces.cpp has the same function, and the number."""
+    if w & 0x7c000000 == 0x14000000:  # b, bl
+        return w & 0xfc000000
+    if w & 0xff000000 == 0x54000000:  # b.cond, bc.cond
+        return w & 0xff00000f
+    if w & 0x7e000000 == 0x34000000:  # cbz
+        return w & 0xff00001f
+    if w & 0x7e000000 == 0x36000000:  # tbz
+        return w & 0xfff8001f
+    if w & 0x1f000000 == 0x10000000 or w & 0x1f800000 == 0x12800000 and w >> 29 & 3 in (0, 2):  # adr, adrp, movn, movz: a number in a register
+        return 0x10000000 | w & 31
+    if w & 0x7f800000 == 0x72800000:  # movk
+        return w & 0xffe0001f
+    if w & 0x1f800000 == 0x11000000:  # add, sub
+        return w & 0xff8003ff
+    if w & 0x1f800000 == 0x12000000 and not (w & 31 == 31 and w >> 29 & 3 != 3):  # logic
+        return w & 0xff8003ff
+    if w & 0x3b000000 == 0x39000000 and w & 0x3ffc00:  # load and store, offset
+        return w & 0xffc003ff
+    if w & 0x3b200c00 == 0x38000000:
+        return w & 0xffe003ff
+    if w & 0x3f200c00 == 0x19000000 and w & 0x1ff000:  # ldapur, stlur
+        return w & 0xffe003ff
+    if w & 0x3b800000 == 0x29000000 and w & 0x3f8000:  # pairs
+        return w & 0xffc07fff
+    if w & 0x3b000000 == 0x18000000:  # from the constants beside the code
+        return w & 0xff00001f
+    return w
+
+
+def dp(base, d, n, m):
+    return " .long 0x%x" % (base | m << 16 | n << 5 | d)
+
+
+def body(k, at, ip, t):
+    """The instruction for a key, with its number at [ip, #at + 8]. A list of lines, or None if there is no piece for it."""
+    d, n = k & 31, k >> 5 & 31
+    number = " ldr x%d, [x%d, #%d]" % (t, ip, at + 8)
+    if k & 0xffffffe0 == 0x10000000:
+        return [" ldr x%d, [x%d, #%d]" % (d, ip, at + 8)]
+    if k & 0xffc00000 == 0x72c00000:
+        return None  # a constant beside the code, no instruction
+    if k & 0x7f800000 == 0x72800000:
+        return [number, " bfi x%d, x%d, #%d, #16" % (d, t, (k >> 21 & 3) * 16)] if k >> 31 else [number, " bfi w%d, w%d, #%d, #16" % (d, t, (k >> 21 & 3) * 16)]
+    if k & 0x1f800000 == 0x11000000:
+        if d != 31 and n != 31:
+            return [number, dp(k & 0xe0000000 | 0x0b000000, d, n, t)]
+        return [number, dp(k & 0xe0000000 | 0x0b200000 | (3 if k >> 31 else 2) << 13, d, n, t)]
+    if k & 0x1f800000 == 0x12000000:
+        return [number, dp(k & 0xe0000000 | 0x0a000000, d, n, t)]
+    if k & 0x3b000000 == 0x39000000 and k & 0x3ffc00 == 0 or k & 0x3b200c00 == 0x38000000:
+        if k & 0x3b000000 == 0x39000000 and k not in LOOSE:
+            return [" .long 0x%x" % k]
+        return [number, dp(k & 0xfec00000 | 0x38206800, d, n, t)]
+    if k & 0x3f200c00 == 0x19000000 and k in LOOSE:
+        return [number, " add x%d, %s, x%d" % (t, "sp" if n == 31 else "x%d" % n, t) if n != 31 else " add x%d, sp, x%d" % (t, t), " .long 0x%x" % (k & ~(31 << 5) | t << 5)]
+    if k & 0x3b800000 == 0x29000000 and k in LOOSE:
+        return [number, " add x%d, %s, x%d" % (t, "sp" if n == 31 else "x%d" % n, t), " .long 0x%x" % (k & ~(31 << 5) | t << 5)]
+    if k & 0x3b000000 == 0x18000000:
+        size, v = k >> 30, k >> 26 & 1
+        if size == 3:
+            return []  # prefetch
+        name = "sdq"[size] + str(d) if v else ("w%d", "x%d", "x%d")[size] % d
+        return [number, " %s %s, [x%d]" % ("ldrsw" if size == 2 and not v else "ldr", name, t)]
+    return [" .long 0x%x" % k]
+
+
+LOOSE = set()  # the keys that stand for words with another number
+
+
+def native(t, r, label):
+    """To label when x<r> is not in FEX's code."""
+    return [" adrp x%d, SYM(pieces_arena)" % t, " ldr x%d, [x%d, OFF(pieces_arena)]" % (t, t), " sub x%d, x%d, x%d" % (t, r, t), " lsr x%d, x%d, #ARENA_BITS" % (t, t), " cbnz x%d, %s" % (t, label)]
+
+
+def shift(r):
+    return [" adrp x%d, SYM(pieces_shift)" % r, " ldr x%d, [x%d, OFF(pieces_shift)]" % (r, r)]
+
+
+def control(k, at, ip, t):
+    """How the piece ends for a jump, at cells after its first one."""
+    go = [" ldr x%d, [x%d, #%d]!" % (t, ip, at + 16), " br x%d" % t]
+    jump = [" ldr x%d, [x%d, #%d]" % (ip, ip, at + 8), " ldr x%d, [x%d]" % (t, ip), " br x%d" % t]
+    here = [" ldr x%d, [x%d]" % (t, ip), " br x%d" % t]
+    if k & 0xfc000000 == 0x14000000:
+        return jump
+    if k & 0xfc000000 == 0x94000000:
+        return shift(30) + [" sub x30, x%d, x30" % ip, " lsr x30, x30, #2", " add x30, x30, #%d" % (at // 4 + 4)] + jump
+    if k & 0xff000010 == 0x54000000:
+        return [" b.%s 1f" % COND[k & 15]] + go + ["1:"] + jump
+    if k & 0x7e000000 == 0x34000000:
+        return [" %s %s%d, 1f" % (("cbz", "cbnz")[k >> 24 & 1], "wx"[k >> 31], k & 31)] + go + ["1:"] + jump
+    if k & 0x7e000000 == 0x36000000:
+        return [" %s x%d, #%d, 1f" % (("tbz", "tbnz")[k >> 24 & 1], k & 31, k >> 31 << 5 | (k >> 19 & 31))] + go + ["1:"] + jump
+    if k & 0xff9ffc1f == 0xd61f0000 and k >> 21 & 3 < 3:
+        r, kind = k >> 5 & 31, k >> 21 & 3
+        out = native(t, r, "1f")
+        if kind == 1:  # blr
+            out += [" add x%d, x%d, #%d" % (t, ip, at)] + shift(ip) + [" sub x%d, x%d, x%d" % (t, t, ip), " add x%d, x%d, x%d, lsl #2" % (ip, ip, r), " lsr x%d, x%d, #2" % (t, t), " add x30, x%d, #4" % t] + here
+            return out + ["1: blr x%d" % r] + go
+        out += shift(ip) + [" add x%d, x%d, x%d, lsl #2" % (ip, ip, r)] + here
+        if kind == 2:
+            return out + ["1: ret x%d" % r]
+        # br to native code: it returns to x30, which is in FEX's code.
+        if r == 30:
+            return out + ["1: brk #0x70"]
+        return out + ["1:"] + shift(ip) + [" add x%d, x%d, x30, lsl #2" % (ip, ip), " adr x30, 2f", " br x%d" % r, "2:"] + here
+    return None
+
+
+def common(bits):
+    """Jumps, and what every program has: all of them are here, so that only plain instructions can be missing."""
+    ip, t = REGISTERS[bits]
+    regs = [r for r in range(32) if r not in (ip, t)]
+    yield 0x14000000
+    yield 0x94000000
+    for c in range(16):
+        yield 0x54000000 | c
+    for r in regs:
+        for k in (0x34000000, 0x35000000, 0xb4000000, 0xb5000000):
+            yield k | r
+        for bit in range(64):
+            for op in (0x36000000, 0x37000000):
+                yield op | bit >> 5 << 31 | (bit & 31) << 19 | r
+        if r != 31:
+            yield 0x10000000 | r
+            for k in (0xd61f0000, 0xd63f0000, 0xd65f0000):
+                yield k | r << 5
+
+
+def main():
+    most = int(sys.argv[2])
+    out = ["#ifdef __APPLE__", "#define SYM(x) _##x@PAGE", "#define OFF(x) _##x@PAGEOFF", "#define NAME(x) _##x", "#define DATA .section __TEXT,__const", "#else",
+           "#define SYM(x) x", "#define OFF(x) :lo12:x", "#define NAME(x) x", "#ifdef _WIN32", "#define DATA .section .rdata", "#else", "#define DATA .section .rodata", "#endif", "#endif",
+           "#define ARENA_BITS 29", ".text"]
+    tables = []
+    for arg in sys.argv[3:]:
+        bits, files = arg.split("=")
+        bits = int(bits)
+        ip, t = REGISTERS[bits]
+        words = []
+        for f in files.split(","):
+            raw = open(f, "rb").read()
+            words += struct.unpack("<%dI" % (len(raw) // 4), raw) + (0,)
+        keys = [key(w) if w else 0 for w in words]
+        # A load without an offset stays as it is unless others with the same key have one.
+        LOOSE.clear()
+        for w, k in zip(words, keys):
+            if k != w:
+                LOOSE.add(k)
+        single = {}
+        for k in list(common(bits)) + sorted(set(keys)):
+            if k and k not in single:
+                code = control(k, 0, ip, t) if is_control(k) else body(k, 0, ip, t)
+                if code is not None:
+                    single[k] = code
+        ids = {k: i + 1 for i, k in enumerate(single)}
+        # Sequences: what they save is how often they occur times the jumps they do without. A jump may only end one.
+        count = collections.Counter()
+        for i, k in enumerate(keys):
+            if k not in ids or is_control(k):
+                continue
+            run = [k]
+            for j in range(i + 1, min(i + LONGEST, len(keys))):
+                if keys[j] not in ids:
+                    break
+                run.append(keys[j])
+                count[tuple(run)] += 1
+                if is_control(keys[j]):
+                    break
+        chosen = [s for s, _ in sorted(((s, n * (len(s) - 1)) for s, n in count.items() if n > 2), key=lambda x: (-x[1], x[0]))[:most]]
+        # Each prefix of a sequence is one too, so that pieces.cpp can go on from one to the next.
+        every = {}
+        for s in chosen:
+            for n in range(2, len(s) + 1):
+                every.setdefault(s[:n], None)
+        p = "p%d_" % bits
+        out += [".p2align 4", ".globl NAME(%sfirst)" % p, "NAME(%sfirst):" % p]
+        marks = []  # where each instruction begins, 1 added for the first of a piece
+        starts = {}  # where each piece does
+        size = 0  # so far; the assembler takes minutes to work these out from labels
+
+        def add(lines):
+            nonlocal size
+            out.extend(lines)
+            size += 4 * sum(line.split(":")[-1].strip() != "" if line[0] != " " else 1 for line in lines)
+
+        def piece(i, ks):
+            starts[i] = size
+            for n, k in enumerate(ks):
+                marks.append(size + (n == 0))
+                if is_control(k):
+                    add(control(k, 16 * n, ip, t))
+                    return
+                add(body(k, 16 * n, ip, t))
+            add([" ldr x%d, [x%d, #%d]!" % (t, ip, 16 * len(ks)), " br x%d" % t])
+        for k, i in ids.items():
+            piece(i, [k])
+        sequence = {}
+        for s in every:
+            sequence[s] = len(ids) + len(sequence) + 1
+            piece(sequence[s], s)
+        # The piece for everything else, the way in, the way back to a cell, and the way in after a fault
+        save = [" sub sp, sp, #0x330"] + [" stp x%d, x%d, [sp, #%d]" % (r, r + 1, 8 * r) for r in range(0, 30, 2)] + [" str x30, [sp, #240]"]
+        save += [" add x0, sp, #0x330", " str x0, [sp, #248]", " mrs x0, nzcv", " str x0, [sp, #256]"] + [" stp q%d, q%d, [sp, #%d]" % (r, r + 1, 272 + 16 * r) for r in range(0, 32, 2)]
+        load = [" ldr x0, [sp, #256]", " msr nzcv, x0"] + [" ldp q%d, q%d, [sp, #%d]" % (r, r + 1, 272 + 16 * r) for r in range(0, 32, 2)]
+        load += [" ldp x%d, x%d, [sp, #%d]" % (r, r + 1, 8 * r) for r in range(0, 30, 2)] + [" ldr x30, [sp, #240]", " add sp, sp, #0x330"]
+        out += [".p2align 4", ".globl NAME(%sother)" % p, "NAME(%sother):" % p] + save + [" mov x0, sp", " mov x1, x%d" % ip, " bl NAME(pieces_other)"] + load + [" ldr x%d, [x%d, #16]!" % (t, ip), " br x%d" % t]
+        out += [".globl NAME(%sresume)" % p, "NAME(%sresume):" % p, " ldr x%d, [x%d]" % (t, ip), " br x%d" % t]
+        # enter(x0, x1, cell): FEX's code saves everything but these itself
+        out += [".globl NAME(%senter)" % p, "NAME(%senter):" % p, " stp x29, x30, [sp, #-32]!", " stp x23, x24, [sp, #16]", " mov x%d, x2" % ip, " adr x30, 1f", " ldr x%d, [x%d]" % (t, ip), " br x%d" % t,
+                "1: ldp x23, x24, [sp, #16]", " ldp x29, x30, [sp], #32", " ret"]
+        out += [".globl NAME(%send)" % p, "NAME(%send):" % p]
+        lines = [".p2align 3", ".globl NAME(%stable)" % p, "NAME(%stable):" % p, " .long %d, %d, %d, %d" % (len(ids), len(sequence), len(marks), (size + 15) // 16 * 16)]
+        for k, i in ids.items():
+            lines.append(" .long 0x%x, %d, %d, %d" % (k, starts[i], i, k in LOOSE or not (k & 0x3b000000 == 0x39000000 or k & 0x3f200c00 == 0x19000000 or k & 0x3b800000 == 0x29000000)))
+        for s, i in sequence.items():
+            before = ids[s[0]] if len(s) == 2 else sequence[s[:-1]]
+            lines.append(" .long %d, %d, %d, %d" % (before, ids[s[-1]], starts[i], i))
+        lines += [" .long %d" % m for m in marks]
+        tables += lines
+        print("%d-bit: %d pieces, %d sequences, %d words of code read" % (bits, len(ids), len(sequence), len(words)))
+    out += ["DATA"] + tables
+    if True:
+        out += ["#if defined(__linux__) && defined(__ELF__)", ".section .note.GNU-stack,\"\",%progbits", "#endif"]
+    open(sys.argv[1], "w", newline="\n").write("\n".join(out) + "\n")
+
+
+main()
