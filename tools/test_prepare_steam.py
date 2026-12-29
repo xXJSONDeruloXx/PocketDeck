@@ -45,6 +45,14 @@ class PreparationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.files.rm_single.await_count, 0)
         self.assertEqual(list(self.build.iterdir()), [])
 
+    async def test_colliding_names(self):
+        self.names[-1] = self.names[1]
+        with self.assertRaises(FileExistsError):
+            await self.app.main()
+        self.app.pin.assert_not_awaited()
+        self.files.rm_single.assert_not_awaited()
+        self.assertEqual(list(self.build.iterdir()), [])
+
     async def test_short_read(self):
         self.files.stat.return_value = {"st_size": 2}
         with self.assertRaisesRegex(SystemExit, "Incomplete transfer"):

@@ -45,7 +45,9 @@ async def main():
                 data = await files.get_file_contents(folder + name)
                 if not data or len(data) != (await files.stat(folder + name))["st_size"]:
                     raise SystemExit("Incomplete transfer of " + name)
-                (stage / name).write_bytes(data)
+                # Never let two entries collapse into one on the destination volume.
+                with (stage / name).open("xb") as output:
+                    output.write(data)
             await pin(stage, files)
         except BaseException:
             # Keep the source intact and never leave a partial export in build/.
