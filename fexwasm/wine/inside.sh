@@ -43,6 +43,7 @@ pe() {
   make -C $B -k -j$J $all > /tmp/pe.log 2>&1 || grep -E 'error|[*][*][*]' /tmp/pe.log | head -20
   mkdir -p /to/arm64; for f in $all; do /opt/llvm-mingw/bin/llvm-strip --strip-debug -o /to/arm64/${f##*/} $B/$f; done
 }
+win32u() { bash /ours/inside.sh win32u; }
 dxmt() { bash /ours/inside.sh dxmt; }
 link() { bash /ours/inside.sh link && cp /ours/out/libwindows.dylib /ours/out/windows.state /to/; }
 # "a+b" runs a and b at the same time.

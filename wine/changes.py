@@ -2360,3 +2360,110 @@ swap("wine/server/sock.c", [
      "    if (sockfd == -1 && errno == EPERM && unix_type == SOCK_RAW && unix_family == AF_INET && unix_protocol == IPPROTO_ICMP)\n"
      "        sockfd = socket( unix_family, SOCK_DGRAM, unix_protocol );\n#endif\n#ifdef linux\n"),
 ])
+
+# The native Direct3D 9 asks Wine for the screen and its sizes, instead of a list of its own that began at 1024x768.
+swap("build/win32u-unix/sysparams_ios.c", [("""/* iOS-Madeira: does this device name refer to the single adapter that
+""", """/* the same for native code; index -1 is the current one */
+int ios_screen_mode( int index, unsigned int *w, unsigned int *h, unsigned int *bits, unsigned int *hz )
+{
+    DEVMODEW mode = {.dmSize = sizeof(mode)};
+
+    if (!ios_virtual_enum_display_settings( index < 0 ? ENUM_CURRENT_SETTINGS : index, &mode, 0 )) return 0;
+    *w = mode.dmPelsWidth;
+    *h = mode.dmPelsHeight;
+    *bits = mode.dmBitsPerPel;
+    *hz = mode.dmDisplayFrequency;
+    return 1;
+}
+
+/* iOS-Madeira: does this device name refer to the single adapter that
+""")])
+swap("dxmt/src/util/wsi_monitor_headless.cpp", [
+    ("""namespace dxmt::wsi {
+
+/* Synthetic singleton""", """#ifdef DXMT_MADEIRA
+extern "C" int ios_screen_mode(int index, unsigned int *w, unsigned int *h, unsigned int *bits, unsigned int *hz);
+#endif
+
+namespace dxmt::wsi {
+
+/* Synthetic singleton"""),
+    ("  dxmt::wsi::getWindowSize(nullptr, w, h);", """  unsigned int bits, hz;
+  if (!ios_screen_mode(-1, w, h, &bits, &hz))
+    dxmt::wsi::getWindowSize(nullptr, w, h);"""),
+    ("""  uint32_t sw, sh;
+  getScreenSize(&sw, &sh);
+
+  /* Index 0 is always""", """  unsigned int width, height, bits, hz;
+  if (!ios_screen_mode((int)modeNumber, &width, &height, &bits, &hz))
+    return false;
+  fillMode(pMode, width, height);
+  pMode->bitsPerPixel = bits;
+  pMode->refreshRate.numerator = hz > 1 ? hz : 60;
+  return true;
+
+  uint32_t sw, sh;
+  getScreenSize(&sw, &sh);
+
+  /* Index 0 is always"""),
+])
+
+# A fullscreen game changes the screen's size with the native Direct3D 9 too.
+swap("dxmt/src/d3d9shim/d3d9shim_object.h", [("    HMONITOR       fullscreen_monitor;\n", "    HMONITOR       fullscreen_monitor;\n    DWORD          saved_mode_width, saved_mode_height;\n")])
+swap("dxmt/src/d3d9shim/d3d9shim_window.c", [
+    ("""    /* Fullscreen rect: the window's monitor origin plus the backbuffer extent.
+""", """    {
+        DEVMODEW mode = {.dmSize = sizeof(mode)};
+
+        if (EnumDisplaySettingsW(NULL, ENUM_CURRENT_SETTINGS, &mode)) {
+            if (!extra->saved_mode_width) {
+                extra->saved_mode_width = mode.dmPelsWidth;
+                extra->saved_mode_height = mode.dmPelsHeight;
+            }
+            mode.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
+            mode.dmPelsWidth = width;
+            mode.dmPelsHeight = height;
+            ChangeDisplaySettingsW(&mode, CDS_FULLSCREEN);
+        }
+    }
+
+    /* Fullscreen rect: the window's monitor origin plus the backbuffer extent.
+"""),
+    ("""    live_style = GetWindowLongW(window, GWL_STYLE);
+""", """    if (extra->saved_mode_width) {
+        DEVMODEW mode = {.dmSize = sizeof(mode)};
+
+        mode.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
+        mode.dmPelsWidth = extra->saved_mode_width;
+        mode.dmPelsHeight = extra->saved_mode_height;
+        ChangeDisplaySettingsW(&mode, 0);
+        extra->saved_mode_width = extra->saved_mode_height = 0;
+    }
+    live_style = GetWindowLongW(window, GWL_STYLE);
+"""),
+])
+
+# A Direct3D 9 game that waits for the graphics chip at the end of each picture (Portal) has it start early: at a change of target, when it has nothing to do.
+swap("dxmt/src/d3d9/d3d9_device.hpp", [("  size_t m_batchBytesSinceCommit = 0;\n", "  size_t m_batchBytesSinceCommit = 0;\n  unsigned m_drawsSinceCommit = 0;\n")])
+swap("dxmt/src/d3d9/d3d9_device.cpp", [
+    ("  m_batchBytesSinceCommit = 0;\n", "  m_batchBytesSinceCommit = 0;\n  m_drawsSinceCommit = 0;\n"),
+    ("  m_pendingDraws.push_back(std::move(draw));\n", "  m_pendingDraws.push_back(std::move(draw));\n  ++m_drawsSinceCommit;\n"),
+    ("""  if (surface_changed) {
+    drainPendingClear();
+  }
+
+  // Com<,false> assignment drops the previously-bound""", """  if (surface_changed) {
+    drainPendingClear();
+    static const unsigned early = [] {
+      const std::string value = env::getEnvVar("DXMT_D9_EARLY_SUBMIT");
+      const unsigned draws = value.empty() ? 16 : std::strtoul(value.c_str(), nullptr, 10);
+      Logger::warn(str::format("[d9-early-submit] draws=", draws, " (DXMT_D9_EARLY_SUBMIT=0 disables)"));
+      return draws;
+    }();
+    if (early && RenderTargetIndex == 0 && m_drawsSinceCommit >= early &&
+        m_dxmtQueue->CoherentSeqId() + 1 >= m_dxmtQueue->CurrentSeqId())
+      forceFlushAndCommit();
+  }
+
+  // Com<,false> assignment drops the previously-bound"""),
+])
