@@ -220,12 +220,26 @@ static int fexwasm_in_place( char *base, size_t size, int prot )
     dprintf( 2, "fexwasm: signed code %x+%x at %p\\n", is[1], is[3], text );
     return 0;
 }
+/* A native file without signed code is refused, as Windows refuses one for another processor: the program goes on without it, where a jump into it would
+   end the app without a word. */
+static int fexwasm_refused( const char *base, const struct pe_image_info *info, const UNICODE_STRING *name )
+{
+    const unsigned int *is = (const unsigned int *)(base + 0x28);
+
+    if (!fexwasm_plain() || !info->contains_code || (info->machine != IMAGE_FILE_MACHINE_ARM64 && !info->is_hybrid)) return 0;
+    if (is[0] == 0x63734444 && fexwasm_code( is[4] ) >= 0) return 0;
+    dprintf( 2, "fexwasm: refused, it has no signed code: %s\\n", name ? debugstr_us( name ) : "?" );
+    return 1;
+}
 
 /* [wow-cpu-pool]: THE WOW64 CPU MODULE RUNS FROM ITS POOL COPY ONLY.
 """),
     ("        if (!jit_rx_base || !jit_rw_base)\n        {\n            ERR(\"iOS JIT: no pool, cannot make",
      "        if (fexwasm_plain()) return fexwasm_in_place( base, size, unix_prot );\n"
      "        if (!jit_rx_base || !jit_rw_base)\n        {\n            ERR(\"iOS JIT: no pool, cannot make"),
+    ("    status = map_image_into_view( view, nt_name, unix_fd, image_info, machine, shared_fd, needs_close );\n",
+     "    status = map_image_into_view( view, nt_name, unix_fd, image_info, machine, shared_fd, needs_close );\n"
+     "    if (!status && fexwasm_refused( view->base, image_info, nt_name )) status = STATUS_INVALID_IMAGE_FORMAT;\n"),
     # The end of a program.
     ("        dprintf( 2, \"[wow-window] slot %d B=%p released (owner peb=%p exited); torn down when the \"\n",
      "        fexwasm_end( (void *)base, 0 ),\n        dprintf( 2, \"[wow-window] slot %d B=%p released (owner peb=%p exited); torn down when the \"\n"),
