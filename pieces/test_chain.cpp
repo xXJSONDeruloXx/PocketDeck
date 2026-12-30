@@ -32,7 +32,7 @@ int main() {
                     changed(word, 4);
                 }
                 gate.arrive_and_wait();
-                if (std::atomic_ref(cell->piece).load(std::memory_order_acquire) != other) abort();
+                if (__atomic_load_n(&cell->piece, __ATOMIC_ACQUIRE) != other) abort();
                 gate.arrive_and_wait();
                 if (!chain(cell)) abort();
                 gate.arrive_and_wait();

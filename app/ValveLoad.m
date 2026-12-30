@@ -43,6 +43,13 @@ static bool is_owned(const char *file, const char *name) {
         (strstr(owned, want) || (for_game && strstr(owned_by_game, want)) || (strstr(file, "Chromium") && strstr(owned_by_browser, want)));
 }
 
+// The name in this app of a system function that Valve's library `file` imports, if the app answers it
+bool valve_renamed(const char *file, const char *name, char *renamed) {
+    bool ours = is_owned(file, name);
+    if (ours || takes_name(file, name)) snprintf(renamed, 256, "_%c%s", ours ? 'Z' : 'Y', name + 2);
+    return ours || takes_name(file, name);
+}
+
 static NSMutableDictionary<NSString *, NSString *> *names;  // Valve's file name -> the name it is loaded under
 static NSMutableSet<NSString *> *promised;                  // exported by one of Valve's own libraries, some not loaded yet
 
@@ -51,8 +58,7 @@ typedef struct { Library list[128]; int count, moved, missing; const char *file;
 
 // Where an import is to be looked up: its own library if that has it, otherwise any loaded one. NULL name: keep the given one.
 static int choose(Imports *im, const char *name, int ordinal, bool weak, char *renamed) {
-    if (is_owned(im->file, name)) { snprintf(renamed, 256, "_Z%s", name + 2); im->moved++; return FLAT; }
-    if (takes_name(im->file, name)) { snprintf(renamed, 256, "_Y%s", name + 2); im->moved++; return FLAT; }
+    if (valve_renamed(im->file, name, renamed)) { im->moved++; return FLAT; }
     if (ordinal < 1 || ordinal > im->count) return ordinal;
     Library *l = &im->list[ordinal - 1];
     if (l->ours || (l->handle && dlsym(l->handle, name + 1))) return ordinal;
@@ -300,7 +306,29 @@ const char *valve_ready(const char *name) {
     }
     return full(i).fileSystemRepresentation;
 }
+// Without the unlock and without Valve's code being signed: its libraries run from pieces (pieces/mac). Only the web helper's part is still loaded by dyld.
+extern bool valve_pieces_load(const char *const *, int, char **, char **) __attribute__((weak));
+extern void *valve_pieces_symbol(const char *, const char *) __attribute__((weak));
+static bool in_pieces;
+bool valve_pieces(void) {
+    extern char **environ;
+    NSString *packages = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"valve/1797911173"];
+    NSString *text = [NSString stringWithContentsOfFile:[packages.stringByDeletingLastPathComponent.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"pieces-steam.txt"] encoding:NSUTF8StringEncoding error:nil];
+    for (NSString *s in [text componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]) if ([s containsString:@"="]) putenv(strdup(s.UTF8String));
+    const char *paths[FILES];
+    int n = 0;
+    for (int i = 0; i < FILES; i++) if (files[i].kind == STEAM) paths[n++] = strdup([packages stringByAppendingPathComponent:@(files[i].path)].fileSystemRepresentation);
+    return in_pieces = valve_pieces_load(paths, n, (char *[]){"steam_osx", NULL}, environ);
+}
+void *valve_load(const char *name);
+// What one of Valve's libraries exports, whichever way it was loaded
+void *valve_symbol(const char *library, const char *name) {
+    if (in_pieces && strcmp(library, "gameclient.dylib")) return valve_pieces_symbol(library, name);
+    void *lib = valve_load(library);
+    return lib ? dlsym(lib, name) : NULL;
+}
 void *valve_load(const char *name) {
+    if (in_pieces) for (int i = 0; i < FILES; i++) if (files[i].kind == STEAM && !strcmp(leaf(files[i].path), name)) return &files[i];
     CFTimeInterval began = CFAbsoluteTimeGetCurrent();
     const char *path = valve_ready(name);
     void *h = path ? dlopen(path, RTLD_NOW | RTLD_GLOBAL) : NULL;
@@ -309,7 +337,7 @@ void *valve_load(const char *name) {
 }
 // Steam opens some of its libraries only when it needs them, such as after signing in. By then nothing new can be approved, so they are loaded now.
 void valve_load_rest(void) {
-    for (int i = 0; i < FILES; i++) if (files[i].kind == STEAM && !dlopen(full(i).fileSystemRepresentation, RTLD_NOLOAD)) valve_load(leaf(files[i].path));
+    for (int i = 0; i < FILES; i++) if (!in_pieces && files[i].kind == STEAM && !dlopen(full(i).fileSystemRepresentation, RTLD_NOLOAD)) valve_load(leaf(files[i].path));
 }
 // Loads one of Valve's programs and finds where it starts. A program exports nothing useful to look up, so that is found through its header.
 int (*valve_program(const char *name))(int, char **) {
@@ -339,4 +367,31 @@ bool valve_stage(NSString *folder, NSString *out) {
     }
     [fm removeItemAtPath:work error:nil];
     return [folder.lastPathComponent writeToFile:[out stringByAppendingPathComponent:@"steam-build.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+
+// Development only: Documents/pieces.txt runs Valve's untouched client from pieces (pieces/mac) as a server without an account, in an empty home folder
+bool valve_test(void) {
+    extern int valve_main(int, char **, char **) __attribute__((weak));
+    extern char **environ;
+    NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0];
+    NSString *text = [NSString stringWithContentsOfFile:[documents stringByAppendingPathComponent:@"pieces.txt"] encoding:NSUTF8StringEncoding error:nil];
+    if (!text || !valve_main) return false;
+    NSString *home = [NSTemporaryDirectory() stringByAppendingPathComponent:@"pieces-home"];
+    NSString *steam = [home stringByAppendingPathComponent:@"Library/Application Support/Steam"];
+    [NSFileManager.defaultManager createDirectoryAtPath:steam withIntermediateDirectories:YES attributes:nil error:nil];
+    setenv("HOME", home.fileSystemRepresentation, 1);
+    setenv("CFFIXED_USER_HOME", home.fileSystemRepresentation, 1);
+    setenv("STEAM_BASE_FOLDER", steam.fileSystemRepresentation, 1);
+    chdir(home.fileSystemRepresentation);
+    NSMutableArray<NSString *> *words = [@[@"steam"] mutableCopy];
+    for (NSString *s in [text componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet])
+        if ([s hasSuffix:@".dylib"]) [words addObject:[documents stringByAppendingFormat:@"/valve/%@", s]];
+        else if ([s containsString:@"="]) putenv(strdup(s.UTF8String));
+        else if (s.length) [words addObject:s];
+    char *argv[words.count + 1];
+    int n = 0;
+    for (NSString *s in words) argv[n++] = strdup(s.fileSystemRepresentation);
+    argv[n] = NULL;
+    valve_main(n, argv, environ);
+    return true;
 }

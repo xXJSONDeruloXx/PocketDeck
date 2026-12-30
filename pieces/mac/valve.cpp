@@ -1,5 +1,5 @@
 // Loads Valve's Mac libraries as data and runs them from pieces, on a Mac. A callback that Apple's code makes into them ends in a fault here
-// (their memory is never executable), which is logged with who called and then goes in by valve_enter.
+// (their memory is never executable) unless it came by a signed way in (ways.h). VALVE_LOOSE=1 lets it in all the same and lists who called.
 #include "pieces.h"
 #include <cstdarg>
 #include <cstdio>
@@ -27,7 +27,7 @@
 extern "C" {
 void valve_enter();
 void valve_back();
-uint64_t valve_call(uint64_t at, ...);
+
 uint64_t valve_call5(uint64_t at, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) __asm("_valve_call");
 void valve_variable();
 int valve_setjmp(void *);
@@ -36,10 +36,13 @@ uint64_t valve_thread();
 uint64_t valve_variables(uint64_t key);
 }
 
+#include "ways.h"
+
+uint64_t valve_call5(uint64_t at, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e) { return reinterpret_cast<uint64_t (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t)>(way(at))(a, b, c, d, e); }
 static double now() { timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
 
 struct Image {
-    std::string name;
+    std::string name, path;
     uint8_t *file, *base;
     size_t size = 0;
     const uint8_t *exports = nullptr, *fixups = nullptr;
@@ -94,25 +97,36 @@ static uint64_t exported(const Image *image, const char *name, bool *weak = null
         p = next;
     }
 }
+static bool codeAt(uint64_t at) {
+    if (!pieces::contains(at) || at & 3) return false;
+    if (Image *i = imageAt(at)) for (auto &s : i->sections) if (s.flags & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS) && at - uint64_t(i->base) - s.at < s.size) return true;
+    return false;
+}
 static uint64_t anywhere(const char *name) {
     for (auto *i : images) if (const uint64_t at = exported(i, name)) return at;
     return uint64_t(dlsym(RTLD_DEFAULT, name + 1));
 }
 
 // What the program asks the system's loader for
+#ifdef PIECES_APP
+static void *OPEN(const char *path, int mode) { static const auto real = reinterpret_cast<void *(*)(const char *, int)>(dlsym(RTLD_DEFAULT, "Zlopen")); return real(path, mode); } // MacIpc.m
+#else
+#define OPEN dlopen
+#endif
 static void *ownOpen(const char *path, int mode) {
     if (Image *i = path ? imageNamed(path) : nullptr) return i;
-    void *h = dlopen(path, mode);
+    void *h = OPEN(path, mode);
     fprintf(stderr, "dlopen %s: %s\n", path ?: "itself", h ? "ok" : "no");
     return h;
 }
 static void *ownSym(void *h, const char *name) {
+    if (h == RTLD_DEFAULT || h == RTLD_NEXT || h == RTLD_SELF || h == RTLD_MAIN_ONLY) return reinterpret_cast<void *>(gate((std::string("_") + name).c_str(), anywhere((std::string("_") + name).c_str())));
     for (auto *i : images) if (h == i) return reinterpret_cast<void *>(exported(i, (std::string("_") + name).c_str()));
-    return dlsym(h, name);
+    return reinterpret_cast<void *>(gate((std::string("_") + name).c_str(), uint64_t(dlsym(h, name))));
 }
 static int ownClose(void *h) { for (auto *i : images) if (h == i) return 0; return dlclose(h); }
 static int ownAddr(const void *at, Dl_info *info) {
-    if (Image *i = imageAt(uint64_t(at))) { *info = {i->name.c_str(), i->base, nullptr, nullptr}; return 1; }
+    if (Image *i = imageAt(uint64_t(at))) { *info = {i->path.c_str(), i->base, nullptr, nullptr}; return 1; }
     return dladdr(at, info);
 }
 static const std::map<std::string, void *> own = {{"_dlopen", (void *)ownOpen}, {"_dlsym", (void *)ownSym}, {"_dlclose", (void *)ownClose}, {"_dladdr", (void *)ownAddr},
@@ -150,6 +164,8 @@ static Image *map(const char *path) {
     }
     auto *image = new Image;
     image->name = leaf(path);
+    image->path = path;
+    if (const char *folder = getenv("STEAM_BASE_FOLDER")) image->path = std::string(folder) + "/" + image->name; // it finds its folder through its libraries
     image->file = f;
     const auto *h = reinterpret_cast<mach_header_64 *>(f);
     const auto each = [&](auto what) { const uint8_t *c = reinterpret_cast<const uint8_t *>(h + 1); for (uint32_t i = 0; i < h->ncmds; i++, c += reinterpret_cast<const load_command *>(c)->cmdsize) what(reinterpret_cast<const load_command *>(c)); };
@@ -180,11 +196,22 @@ static Image *map(const char *path) {
     return image;
 }
 
+#ifdef PIECES_APP
+extern "C" bool valve_renamed(const char *file, const char *name, char *renamed); // ValveLoad.m: which system functions the app answers itself
+#endif
 static uint64_t import(Image *image, const char *name, int ordinal, bool weak) {
     if (const auto it = own.find(name); it != own.end()) return uint64_t(it->second);
     uint64_t at = 0;
+#ifdef PIECES_APP
+    if (char other[256]; valve_renamed(image->name.c_str(), name, other)) {
+        if (!(at = uint64_t(dlsym(RTLD_DEFAULT, other + 1)))) fprintf(stderr, "%s: the app has no %s\n", image->name.c_str(), other);
+        return gate(name, at);
+    }
+#endif
     if (ordinal > 0 && ordinal <= int(image->libraries.size())) {
-        const char *from = image->libraries[ordinal - 1].c_str();
+        std::string path = image->libraries[ordinal - 1];
+        if (const size_t v = path.find(".framework/Versions/"); v != std::string::npos) path = path.substr(0, v + 11) + leaf(path.c_str()); // as an iPhone has them
+        const char *from = path.c_str();
         if (Image *i = imageNamed(from)) at = exported(i, name);
         else {
             static std::map<std::string, void *> opened;
@@ -195,13 +222,17 @@ static uint64_t import(Image *image, const char *name, int ordinal, bool weak) {
         }
     }
     if (!at) at = anywhere(name);
+    at = gate(name, at);
     if (!at && !weak && absent.insert(name).second) fprintf(stderr, "%s: nothing has %s\n", image->name.c_str(), name);
+#ifdef PIECES_APP
+    if (!at && !weak) at = uint64_t(dlsym(RTLD_DEFAULT, "Zabsorb"));
+#endif
     return at;
 }
 static void bind(Image *image) {
     struct Header { uint32_t version, starts, imports, symbols, count, format, packed; };
     const uint8_t *f = image->fixups;
-    if (!f) return;
+    if (!f) { fprintf(stderr, "%s: no fixups of the kind known here\n", image->name.c_str()); return; }
     const auto *h = reinterpret_cast<const Header *>(f);
     if (h->format != 1) { fprintf(stderr, "%s: import format %u\n", image->name.c_str(), h->format); exit(1); }
     std::vector<uint64_t> to(h->count);
@@ -247,6 +278,17 @@ static void prepare(Image *image) {
         for (auto &s : image->sections) if ((s.flags & 255) == S_THREAD_LOCAL_VARIABLES) for (uint64_t i = 0; i < s.size; i += 24) *reinterpret_cast<uint64_t *>(image->base + s.at + i + 8) = image->key;
     }
 }
+static void finish() { // when all are bound
+    uint64_t kinds[3] = {uint64_t(dlsym(RTLD_DEFAULT, "_ZTVN10__cxxabiv117__class_type_infoE")) + 16, uint64_t(dlsym(RTLD_DEFAULT, "_ZTVN10__cxxabiv120__si_class_type_infoE")) + 16,
+                         uint64_t(dlsym(RTLD_DEFAULT, "_ZTVN10__cxxabiv121__vmi_class_type_infoE")) + 16};
+    std::unordered_map<uint64_t, uint64_t> made;
+    for (auto *i : images) for (auto &s : i->sections) {
+        if ((s.name == "__const" || s.name == "__data") && s.segment != "__TEXT") virtuals(i->base + s.at, s.size, kinds);
+        if (s.name == "__objc_classlist") classes(reinterpret_cast<Class *>(i->base + s.at), s.size / 8, made);
+    }
+    for (auto *i : images) for (auto &s : i->sections) if (s.name == "__objc_classrefs" || s.name == "__objc_superrefs" || s.name == "__objc_classlist")
+        for (uint64_t k = 0; k < s.size; k += 8) if (auto it = made.find(*reinterpret_cast<uint64_t *>(i->base + s.at + k)); it != made.end()) *reinterpret_cast<uint64_t *>(i->base + s.at + k) = it->second;
+}
 static std::string where(uint64_t at) {
     char text[300];
     Dl_info d;
@@ -259,6 +301,7 @@ static std::string where(uint64_t at) {
 static void initialise(Image *image, int argc, char **argv, char **env) {
     const double t = now();
     int n = 0;
+    if (watching()) fprintf(stderr, "starting %s\n", image->name.c_str());
     for (auto &s : image->sections) if ((s.flags & 255) == S_INIT_FUNC_OFFSETS)
         for (uint64_t i = 0; i < s.size; i += 4, n++) {
             const uint64_t at = uint64_t(image->base) + *reinterpret_cast<uint32_t *>(image->base + s.at + i);
@@ -270,6 +313,16 @@ static void initialise(Image *image, int argc, char **argv, char **env) {
 
 static std::map<std::string, int> callbacks;
 static std::mutex callbacksLock;
+static void stack(const uint64_t *x) {
+    for (int i = 0; i < 31; i++) fprintf(stderr, "x%d=%llx%c", i, x[i], i % 6 == 5 ? '\n' : ' ');
+    fprintf(stderr, "its x17=%p x28=%p\n  from %s\n", pthread_getspecific(500), pthread_getspecific(501), where(x[30]).c_str());
+    for (uint64_t fp = x[29], n = 0; fp && !(fp & 7) && n < 40; n++) {
+        const auto *p = reinterpret_cast<uint64_t *>(fp);
+        fprintf(stderr, "  %s\n", where(p[1]).c_str());
+        if (p[0] <= fp) break;
+        fp = p[0];
+    }
+}
 static void fault(int number, siginfo_t *info, void *context) {
     auto *m = static_cast<ucontext_t *>(context)->uc_mcontext;
     auto &s = m->__ss;
@@ -278,6 +331,7 @@ static void fault(int number, siginfo_t *info, void *context) {
         const uint64_t at = s.__pc;
         s.__x[17 - 0] = at;
         s.__pc = uint64_t(valve_enter);
+        if (!getenv("VALVE_LOOSE")) { fprintf(stderr, "NO WAY IN: %s called %s\n", who.c_str(), where(at).c_str()); _exit(4); }
         std::lock_guard g(callbacksLock);
         if (!callbacks[who]++) fprintf(stderr, "callback from %s to %s\n", who.c_str(), where(at).c_str());
         return;
@@ -292,23 +346,16 @@ static void fault(int number, siginfo_t *info, void *context) {
     const bool in = pieces::toCode({x, &sp, &code, &flags, &m->__ns.__v[0]});
     fprintf(stderr, "signal %d, address %p, at %s%s%s, from %s\n", number, info->si_addr, where(pc).c_str(), in ? " for " : "", in ? where(code).c_str() : "", where(x[30]).c_str());
     if (in) fprintf(stderr, "  word %08x\n", *reinterpret_cast<uint32_t *>(code));
-    for (int i = 0; i < 31; i++) fprintf(stderr, "x%d=%llx%c", i, x[i], i % 6 == 5 ? '\n' : ' ');
-    fprintf(stderr, "its x17=%p x28=%p sp=%llx\n", pthread_getspecific(500), pthread_getspecific(501), sp);
-    for (uint64_t fp = x[29], n = 0; fp && !(fp & 7) && n < 24; n++) {
-        const auto *p = reinterpret_cast<uint64_t *>(fp);
-        fprintf(stderr, "  %s\n", where(p[1]).c_str());
-        if (p[0] <= fp) break;
-        fp = p[0];
-    }
+    stack(x);
     _exit(2);
 }
 
 int test(int argc, char **argv);
-uint64_t valve_symbol(const char *library, const char *name) { Image *i = imageNamed(library); return i ? exported(i, name) : 0; }
+uint64_t valve_symbol(const char *library, const char *name) { Image *i = imageNamed(library); return i ? way(exported(i, name)) : 0; }
 
-int main(int argc, char **argv, char **env) {
+static bool ready() {
     for (pthread_key_t k = 0, made[512], n = 0;;) { // ours have places that the pieces know
-        if (pthread_key_create(&k, nullptr) || k > 502) { fprintf(stderr, "no place for our thread variables: %lu\n", k); return 1; }
+        if (pthread_key_create(&k, nullptr) || k > 502) { fprintf(stderr, "no place for our thread variables: %lu\n", k); return false; }
         if (k < 500) made[n++] = k;
         if (k == 502) { while (n) pthread_key_delete(made[--n]); break; }
     }
@@ -320,10 +367,34 @@ int main(int argc, char **argv, char **env) {
     sigaction(SIGILL, &a, nullptr);
     sigaction(SIGTRAP, &a, nullptr);
     pieces::say = [](const char *line) { if (getenv("VALVE_SAY") || strncmp(line, "no piece", 8)) fprintf(stderr, "%s\n", line); };
-    if (!pieces::start(true)) { fprintf(stderr, "the library is not whole\n"); return 1; }
+    pieces::lost = [](uint64_t code, const uint64_t *x) { fprintf(stderr, "went to %s, which is no code\n", where(code).c_str()); stack(x); };
+    if (!pieces::start(true)) { fprintf(stderr, "the library is not whole\n"); return false; }
+    return true;
+}
+static void bindAll() {
+    for (auto *i : images) { const double t = now(); bind(i); const double u = now(); prepare(i); fprintf(stderr, "%s at %p: imports %.1f ms, cells %.1f ms\n", i->name.c_str(), i->base, (u - t) * 1000, (now() - u) * 1000); }
+    finish();
+}
+#ifdef PIECES_APP
+// For the app (ValveLoad.m): its libraries in the order in which they start, then what they export
+extern "C" bool valve_pieces_load(const char *const *paths, int count, char **argv, char **env) {
+    if (!ready()) return false;
+    for (int i = 0; i < count; i++) map(paths[i]);
+    bindAll();
+    for (auto *i : images) initialise(i, 1, argv, env);
+    const auto c = pieces::counts();
+    fprintf(stderr, "pieces: %llu words, %llu go the slower way\n", c.code, c.chains);
+    return true;
+}
+extern "C" void *valve_pieces_symbol(const char *library, const char *name) { return reinterpret_cast<void *>(valve_symbol(library, (std::string("_") + name).c_str())); }
+#define main valve_main
+extern "C"
+#endif
+int main(int argc, char **argv, char **env) {
+    if (!ready()) return 1;
     int n = 1;
     for (; n < argc && strcmp(argv[n], "--"); n++) map(argv[n]);
-    for (auto *i : images) { const double t = now(); bind(i); const double u = now(); prepare(i); fprintf(stderr, "%s: imports %.1f ms, cells %.1f ms\n", i->name.c_str(), (u - t) * 1000, (now() - u) * 1000); }
+    bindAll();
     if (const char *at = getenv("VALVE_ERRORS")) if (Image *i = imageNamed("steamclient.dylib")) { // OpenSSL's ERR_set_debug, whose place changes with every client
         auto *w = reinterpret_cast<uint32_t *>(i->base + strtoull(at, nullptr, 16));
         w[0] = 0x58000050, w[1] = 0xd61f0200; // ldr x16, the next word but one; br x16
