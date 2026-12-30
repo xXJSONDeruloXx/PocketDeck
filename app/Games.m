@@ -89,6 +89,7 @@ static void link_files(NSString *from, NSString *to, NSArray *kinds) {
         [fm createSymbolicLinkAtPath:at withDestinationPath:[from stringByAppendingPathComponent:f] error:nil];
     }
 }
+static NSString *windows;  // the folder that the program is started from
 static void link_proton(NSString *proton, NSString *prefix) {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *files = [proton.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"files"], *to = [prefix stringByAppendingPathComponent:@"drive_c/windows"];
@@ -96,8 +97,8 @@ static void link_proton(NSString *proton, NSString *prefix) {
         link_files([files stringByAppendingPathComponent:from], [to stringByAppendingPathComponent:@"Fonts"], @[@"ttf", @"ttc", @"otf", @"fon"]);
     link_files([files stringByAppendingPathComponent:@"lib/wine/icu/aarch64-windows"], [to stringByAppendingPathComponent:@"system32"], @[@"dll"]);
     link_files([files stringByAppendingPathComponent:@"lib/wine/icu/i386-windows"], [to stringByAppendingPathComponent:@"syswow64"], @[@"dll"]);
-    // The side-by-side folder holds copies, whose code is not signed
-    NSString *sides = [to stringByAppendingPathComponent:@"winsxs"], *system = [to stringByAppendingPathComponent:@"system32"];
+    // The side-by-side folder holds copies, whose code is not signed. system32 is still empty before a game's first start.
+    NSString *sides = [to stringByAppendingPathComponent:@"winsxs"], *system = [windows stringByAppendingPathComponent:signed_64bit() ? @"arm64ec-windows" : @"aarch64-windows"];
     for (NSString *side in shell_signed() ? [fm contentsOfDirectoryAtPath:sides error:nil] : nil) {
         if (![side hasPrefix:@"arm64"] && ![side hasPrefix:@"amd64"]) continue;
         NSString *here = [sides stringByAppendingPathComponent:side];
@@ -191,7 +192,6 @@ static bool make_prefix(NSString *proton, NSString *prefix, NSString *library) {
     }
     return true;
 }
-static NSString *windows;  // the folder that the program is started from
 bool game_start(NSString *prefix, NSString *program, NSString *arguments, NSString *start_in, char *const env[], void *client, void (*over)(int code)) {
     if (!load()) return false;
     bool (*start)(const char *, const char *, const char *, const char *, const char *, char *const *, void *, void (*)(const char *, ...), void (*)(int)) = dlsym(lib, "windows_start");
