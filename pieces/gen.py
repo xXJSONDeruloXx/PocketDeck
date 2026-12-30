@@ -194,14 +194,15 @@ def control(k, at, ip, t, out=None, ours=True):
     return None
 
 
-def hashed(rows):
+def hashed(rows, fold=True):
     """The rows where Map in pieces.cpp looks for them by their first two numbers, all in one list. The fourth is never 0."""
     size = 16
     while size < len(rows) * 4 // 3:
         size *= 2
     out = [0] * (4 * size)
     for row in rows:
-        at = ((row[0] << 32 | row[1]) * 0x9E3779B97F4A7C15 >> 32) & (size - 1)
+        h = ((row[0] << 32 | row[1]) * 0x9E3779B97F4A7C15 >> 32) & 0xffffffff
+        at = (h ^ (h >> 16) if fold else h) & (size - 1)
         while out[4 * at + 3]:
             at = (at + 1) & (size - 1)
         out[4 * at:4 * at + 4] = row
@@ -394,9 +395,9 @@ def main():
         print("%s-bit: %d pieces, %d sequences, %d kinds, %d words of code read" % (bits, len(ids), len(sequence), len(table), len(words)))
         plain = lambda k: k not in LOOSE and (k & 0x3b000000 == 0x39000000 or k & 0x3f200c00 == 0x19000000 or k & 0x3b800000 == 0x29000000)
         singles = hashed([(k, 0, starts[i] | plain(k) << 31, i) for k, i in ids.items()])
-        joined = hashed([(ids[s[0]] if len(s) == 2 else sequence[s[:-1]], ids[s[-1]], starts[i], i) for s, i in sequence.items()])
+        joined = hashed([(ids[s[0]] if len(s) == 2 else sequence[s[:-1]], ids[s[-1]], starts[i], i) for s, i in sequence.items()], fold=False)
         table = hashed(table)
-        lines = [".p2align 3", ".globl NAME(%stable)" % p, "NAME(%stable):" % p, " .long %d, %d, %d, %d, %d, %d, %d, %d" % (len(singles) // 4, len(joined) // 4, len(marks), (pieces + 15) // 16 * 16, len(table) // 4, size, len(helpers), len(combinations))]
+        lines = [".p2align 3", ".globl NAME(%stable)" % p, "NAME(%stable):" % p, " .long %d, %d, %d, %d, %d, %d, %d, %d" % (len(singles) // 4, len(joined) // 4, len(marks), (pieces + 15) // 16 * 16 + 2, len(table) // 4, size, len(helpers), len(combinations))]
         lines += [" .long " + ", ".join(map(str, some[at:at + 16])) for some in (singles, joined, table, helpers, combinations, marks) for at in range(0, len(some), 16)]
         tables += lines
     out += ["DATA"] + tables
