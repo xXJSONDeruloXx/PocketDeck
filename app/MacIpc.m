@@ -523,16 +523,20 @@ static int own_port(const struct sockaddr *a, socklen_t n) {  // of an address o
     const struct sockaddr_in *in = (const struct sockaddr_in *)a;
     return a && n >= sizeof *in && a->sa_family == AF_INET && in->sin_addr.s_addr == htonl(INADDR_LOOPBACK) ? ntohs(in->sin_port) : -1;
 }
+static bool is_stream(int fd) {
+    int kind = 0;
+    socklen_t n = sizeof kind;
+    return !getsockopt(fd, SOL_SOCKET, SO_TYPE, &kind, &n) && kind == SOCK_STREAM;
+}
 static int unix_socket(int like) {
     static const int keep[] = {SO_NOSIGPIPE, SO_RCVTIMEO, SO_SNDTIMEO, SO_LINGER};
-    int kind = 0, flags = fcntl(like, F_GETFL), room = 256 << 10;
-    socklen_t n = sizeof kind;
-    if (flags < 0 || getsockopt(like, SOL_SOCKET, SO_TYPE, &kind, &n) || kind != SOCK_STREAM) return -1;
+    int flags = fcntl(like, F_GETFL), room = 256 << 10;
+    if (flags < 0 || !is_stream(like)) return -1;
     int s = socket(AF_UNIX, SOCK_STREAM, 0);
     if (s < 0) return s;
     for (int i = 0; i < 4; i++) {
         char value[32];
-        n = sizeof value;
+        socklen_t n = sizeof value;
         if (!getsockopt(like, SOL_SOCKET, keep[i], value, &n)) setsockopt(s, SOL_SOCKET, keep[i], value, n);
     }
     setsockopt(s, SOL_SOCKET, SO_SNDBUF, &room, sizeof room);
@@ -566,9 +570,10 @@ static bool taken(int port) {
     }
     return false;
 }
-// fd is bound to this port already, so the port is free as far as iOS knows.
-static void listen_within(int fd, int port) {
+// fd is bound to this port already, so the port is free as far as iOS knows. It does not know of ours, and may have chosen one of them.
+static void listen_within(int fd, int port, bool chosen) {
     struct sockaddr_un at;
+    for (int i = 0; chosen && i < 64 && taken(port); i++) port = 49152 + arc4random_uniform(16384);
     int s = port_file("port", port, &at) ? unix_socket(fd) : -1;
     if (s >= 0) unlink(at.sun_path);
     bool ok = s >= 0 && !bind(s, (struct sockaddr *)&at, sizeof at);
@@ -599,13 +604,19 @@ static int answer_name(int r, struct sockaddr_storage *is, socklen_t size, struc
     *n = size;
     return r;
 }
-EX int Zccept(int fd, struct sockaddr *a, socklen_t *n) {
-    struct sockaddr_storage is = {0}; socklen_t size = sizeof is;
-    return answer_name(accept(fd, (struct sockaddr *)&is, &size), &is, size, a, n);
-}
 EX int Zetsockname(int fd, struct sockaddr *a, socklen_t *n) {
     struct sockaddr_storage is = {0}; socklen_t size = sizeof is;
     return answer_name(getsockname(fd, (struct sockaddr *)&is, &size), &is, size, a, n);
+}
+EX int Zccept(int fd, struct sockaddr *a, socklen_t *n) {
+    struct sockaddr_storage is = {0}; socklen_t size = sizeof is;
+    int c = accept(fd, (struct sockaddr *)&is, &size);
+    // One that is gone again has no name any more.
+    if (c >= 0 && is.ss_family == AF_UNIX && !((struct sockaddr_un *)&is)->sun_path[0] && !Zetsockname(fd, (struct sockaddr *)&is, &(socklen_t){sizeof is}) && is.ss_family == AF_INET) {
+        ((struct sockaddr_in *)&is)->sin_port = 0;
+        size = sizeof(struct sockaddr_in);
+    }
+    return answer_name(c, &is, size, a, n);
 }
 EX int Zetpeername(int fd, struct sockaddr *a, socklen_t *n) {
     struct sockaddr_storage is = {0}; socklen_t size = sizeof is;
@@ -866,12 +877,12 @@ EX int Zind(int fd, const struct sockaddr *a, socklen_t n) {
     struct sockaddr_un room;
     const struct sockaddr *b = shorter(a, &n, &room);
     if (b != a) unlink(room.sun_path);
-    int port = own_port(a, n);
+    int port = is_stream(fd) ? own_port(a, n) : -1;
     Dl_info from;  // Chromium listens for a debugger, which is outside the app.
     if (port >= 0 && dladdr(__builtin_return_address(0), &from) && from.dli_fname && (strstr(from.dli_fname, "Chromium") || strstr(from.dli_fname, "libcef"))) port = -1;
     if (port > 0 && taken(port)) { errno = EADDRINUSE; return -1; }
     int r = bind(fd, b, n);
-    if (!r && port >= 0) listen_within(fd, port ?: port_of(fd, getsockname));
+    if (!r && port >= 0) listen_within(fd, port ?: port_of(fd, getsockname), !port);
     if (b != a && probe_log) probe_log("socket %s: %s", room.sun_path, r ? strerror(errno) : "listening");
     return r;
 }

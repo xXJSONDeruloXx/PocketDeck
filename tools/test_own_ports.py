@@ -75,6 +75,12 @@ static void run(const Calls *c, bool survives) {
     bind(outside, A &o, sizeof o); listen(outside, 8);
     o = at(port_of(outside, getsockname));
     check(!c->connect(to, A &o, sizeof o) && port_of(to, c->peer) == ntohs(o.sin_port), "an internet socket is reached as before");
+    int gone = socket(AF_INET, SOCK_STREAM, 0), udp = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in from = {0}; socklen_t size = sizeof from;
+    c->connect(gone, A &same, sizeof same); close(gone);
+    int late_one = c->accept(listener, A &from, &size);
+    check(late_one >= 0 && size == sizeof from && from.sin_family == AF_INET && from.sin_addr.s_addr == htonl(INADDR_LOOPBACK), "one that left before it was let in");
+    check(!c->bind(udp, A &same, sizeof same), "UDP has ports of its own");
     close(listener); close(second);
     second = socket(AF_INET, SOCK_STREAM, 0);
     check(c->connect(late, A &same, sizeof same) && errno == ECONNREFUSED, "refused when nobody listens any more");
