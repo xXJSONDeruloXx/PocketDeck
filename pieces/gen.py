@@ -26,6 +26,11 @@ def is_control(w):
     return (w & 0x7c000000 == 0x14000000 or w & 0xfe000000 == 0x54000000 or w & 0x7c000000 == 0x34000000 or w & 0xfe000000 == 0xd6000000)
 
 
+def goes_on(w):
+    """A jump that is not always taken"""
+    return w & 0xfe000000 == 0x54000000 or w & 0x7c000000 == 0x34000000
+
+
 def key(w):
     """The word without the number that the cell has instead. pieces.cpp has the same function, and the number."""
     if w & 0x7c000000 == 0x14000000:  # b, bl
@@ -115,11 +120,15 @@ def shift(r):
     return [" adrp x%d, SYM(pieces_shift)" % r, " ldr x%d, [x%d, OFF(pieces_shift)]" % (r, r)]
 
 
-def control(k, at, ip, t):
-    """How the piece ends for a jump, at cells after its first one."""
+def control(k, at, ip, t, out=None):
+    """How the piece ends for a jump, at cells after its first one. out: a label for the jump, when the piece goes on where it is not taken."""
     go = [" ldr x%d, [x%d, #%d]!" % (t, ip, at + 16), " br x%d" % t]
     jump = [" ldr x%d, [x%d, #%d]" % (ip, ip, at + 8), " ldr x%d, [x%d]" % (t, ip), " br x%d" % t]
     here = [" ldr x%d, [x%d]" % (t, ip), " br x%d" % t]
+    if out:
+        line = control(k, at, ip, t)[0]
+        assert line[-2:] == "1f"
+        return [line[:-2] + "%df" % out], ["%d:" % out] + jump
     if k & 0xfc000000 == 0x14000000:
         return jump
     if k & 0xfc000000 == 0x94000000:
@@ -254,9 +263,9 @@ def main():
                 if code is not None:
                     single[k] = code
         ids = {k: i + 1 for i, k in enumerate(single)}
-        # Sequences: what they save is how often they occur times the jumps they do without. A jump may only end one.
+        # Sequences: what they save is how often they occur times the jumps they do without. Only a jump that is not always taken may be before the end.
         run = np.array([ids.get(k, 0) for k in keys], "u4")[where]
-        chosen = often(run, np.array([k in ids and is_control(k) for k in keys])[where], list(ids), most)
+        chosen = often(run, np.array([k in ids and is_control(k) and not goes_on(k) for k in keys])[where], list(ids), most)
         # Each prefix of a sequence is one too, so that pieces.cpp can go on from one to the next.
         every = {}
         for s in chosen:
@@ -275,13 +284,19 @@ def main():
 
         def piece(i, ks):
             starts[i] = size
+            exits = []  # after the end, so that nothing jumps where the program does not. They have no marks: nothing there can fault.
             for n, k in enumerate(ks):
                 marks.append(size + (n == 0))
-                if is_control(k):
-                    add(control(k, 16 * n, ip, t))
+                if is_control(k) and n == len(ks) - 1:
+                    add(control(k, 16 * n, ip, t) + exits)
                     return
-                add(body(k, 16 * n, ip, t))
-            add([" ldr x%d, [x%d, #%d]!" % (t, ip, 16 * len(ks)), " br x%d" % t])
+                if is_control(k):
+                    line, way = control(k, 16 * n, ip, t, 11 + n)
+                    add(line)
+                    exits += way
+                else:
+                    add(body(k, 16 * n, ip, t))
+            add([" ldr x%d, [x%d, #%d]!" % (t, ip, 16 * len(ks)), " br x%d" % t] + exits)
         sequence = {s: len(ids) + n + 1 for n, s in enumerate(every)}
         # Those that are used most lie together: a jump to one that is not in the processor's caches costs twice as much.
         content = [None] + [[k] for k in ids] + list(sequence)
