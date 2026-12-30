@@ -114,7 +114,7 @@ def convert(data, name):
     nt = struct.unpack_from("<I", d, 0x3C)[0]
     machine, count = struct.unpack_from("<HH", d, nt + 4)
     opt, table = nt + 24, nt + 24 + struct.unpack_from("<H", d, nt + 20)[0]
-    if machine != 0xAA64:
+    if machine not in (0xAA64, 0x8664):  # the second for 64-bit programs
         raise SystemExit(f"{name}: not for ARM64")
     align, size = struct.unpack_from("<I", d, opt + 32)[0], struct.unpack_from("<I", d, opt + 56)[0]
     file_align = struct.unpack_from("<I", d, opt + 36)[0]

@@ -35,7 +35,28 @@ for name in ("pieces.h", "pieces.cpp", "simulate.cpp"):
 R = "ARMEmitter::Reg::r%d"
 X = "ARMEmitter::XReg::x%d"
 listed = lambda regs: ", ".join(R % r for r in regs)
+# ARM64EC: the return stack that would need x17 is not in use on iOS, and AF moves from x24 to x14. PIECES_EC_REGISTERS gives any other build these registers, for tests.
+OTHER = "#if !defined(ARCHITECTURE_arm64ec) && !defined(PIECES_EC_REGISTERS)\n"
+edit(core + "ArchHelpers/Arm64Emitter.h", [
+    ("#ifndef ARCHITECTURE_arm64ec\n", OTHER, 1),
+    ("constexpr auto REG_AF = ARMEmitter::Reg::r24;\n", "constexpr auto REG_AF = ARMEmitter::Reg::r14; // PIECES: x17 and x24 belong to pieces.cpp\n", 1),
+    ("constexpr auto EC_ENTRY_CPUAREA_REG = ARMEmitter::XReg::x17;\n", "constexpr auto EC_ENTRY_CPUAREA_REG = ARMEmitter::XReg::x16; // pieces_enter_ec has it there\n", 1),
+    ("#elif defined(FEX_CALLRET_STACK_UNUSED)\n", "#elif defined(FEX_CALLRET_STACK_UNUSED) || defined(PIECES_EC_REGISTERS)\n", 1),
+])
 edit(core + "ArchHelpers/Arm64Emitter.cpp", [
+    ("namespace x64 {\n#ifndef ARCHITECTURE_arm64ec\n", "namespace x64 {\n" + OTHER, 1),
+    ("    ARMEmitter::Reg::r6, ARMEmitter::Reg::r7, ARMEmitter::Reg::r14, ARMEmitter::Reg::r15, ARMEmitter::Reg::r16, ARMEmitter::Reg::r30,\n  };\n",
+     "    %s,\n  };\n" % listed((6, 7, 15, 16, 30)), 1),
+    ("  constexpr std::array<ARMEmitter::Register, 6> RA = {\n    ARMEmitter::Reg::r6,", "  constexpr std::array<ARMEmitter::Register, 5> RA = {\n    ARMEmitter::Reg::r6,", 1),
+    ("""  constexpr std::array<ARMEmitter::Register, 5> PreserveAll_Dynamic = {ARMEmitter::Reg::r6, ARMEmitter::Reg::r7, ARMEmitter::Reg::r16,
+                                                                       ARMEmitter::Reg::r17, ARMEmitter::Reg::r30};
+""", "  constexpr std::array<ARMEmitter::Register, 4> PreserveAll_Dynamic = {%s};\n" % listed((6, 7, 16, 30)), 1),
+    ("""  constexpr std::array<ARMEmitter::Register, 7> NotPreserved_Dynamic = {ARMEmitter::Reg::r6,  ARMEmitter::Reg::r7,  ARMEmitter::Reg::r14,
+                                                                        ARMEmitter::Reg::r15, ARMEmitter::Reg::r16, ARMEmitter::Reg::r17,
+                                                                        ARMEmitter::Reg::r30};
+
+  constexpr unsigned RAPairs = 4;
+""", "  constexpr std::array<ARMEmitter::Register, 5> NotPreserved_Dynamic = RA;\n\n  constexpr unsigned RAPairs = 2;\n", 1),
     ("""  constexpr std::array<ARMEmitter::Register, 7> RA = {
     // All these callee saved
     ARMEmitter::Reg::r20, ARMEmitter::Reg::r21, ARMEmitter::Reg::r22, ARMEmitter::Reg::r23,
@@ -115,5 +136,5 @@ if "pieces::" not in text:
 edit("FEXCore/Source/Utils/ArchHelpers/Arm64.cpp", [
     ("static void ClearICache(void* Begin, std::size_t Length) {\n", "static void ClearICache(void* Begin, std::size_t Length) {\n  pieces::changed(Begin, Length);\n", 1),
 ], True)
-edit("FEXCore/Source/CMakeLists.txt", [("  Interface/Core/JIT/JIT.cpp\n", "  Interface/Core/JIT/JIT.cpp\n  Interface/Core/Pieces/pieces.cpp # PIECES\n  Interface/Core/Pieces/library.S\n", 1)])
+edit("FEXCore/Source/CMakeLists.txt", [("  Interface/Core/JIT/JIT.cpp\n", "  Interface/Core/JIT/JIT.cpp\n  Interface/Core/Pieces/pieces.cpp # PIECES\n  Interface/Core/Pieces/library$<$<STREQUAL:${MINGW_TRIPLE},arm64ec-w64-mingw32>:64>.S\n", 1)])
 print("FEX runs its code with pieces")

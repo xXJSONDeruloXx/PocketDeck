@@ -17,12 +17,26 @@
 #define LIBRARY(p) \
     extern "C" { extern const uint8_t p##first[], p##end[]; extern const uint32_t p##table[]; \
     extern const uint8_t p##kinds[], p##kindsend[]; void p##other(); void p##resume(); void p##enter(uint64_t, uint64_t, void *); }
+#if defined(ARCHITECTURE_arm64ec) || defined(PIECES_EC_REGISTERS)
+constexpr unsigned kPosition64 = 24;
+#else
+constexpr unsigned kPosition64 = 23;
+#endif
+#if !defined(_WIN32) || !defined(ARCHITECTURE_arm64ec)
+#define PIECES_32
 LIBRARY(p32_)
-#ifndef _WIN32 // there only for 32-bit programs so far
+#endif
+#if !defined(_WIN32) || defined(ARCHITECTURE_arm64ec)
+#define PIECES_64
 LIBRARY(p64_)
 #endif
 extern "C" {
 uint64_t pieces_arena, pieces_shift; // read by the pieces
+const void *pieces_ec[2]; // the same, for enterEc
+#ifdef ARCHITECTURE_arm64ec
+void pieces_enter_ec();
+void pieces_fill_ec();
+#endif
 void pieces_other(void *cell);
 }
 
@@ -135,13 +149,20 @@ constexpr uint64_t kChains = 1ull << 27;
 bool start(bool is64) {
     const uint32_t *t;
 #define TAKE(p) first = p##first, kindsAt = p##kinds, kindsEnd = p##kindsend, t = p##table, other = reinterpret_cast<void *>(p##other), resume = reinterpret_cast<void *>(p##resume), in = p##enter
-#ifdef _WIN32
-    if (is64) return false;
-    TAKE(p32_);
+    if (is64) {
+#ifdef PIECES_64
+        TAKE(p64_);
 #else
-    if (is64) TAKE(p64_); else TAKE(p32_);
+        return false;
 #endif
-    position = is64 ? 23 : 29;
+    } else {
+#ifdef PIECES_32
+        TAKE(p32_);
+#else
+        return false;
+#endif
+    }
+    position = is64 ? kPosition64 : 29;
     if (static_cast<const uint8_t *>(other) - first != t[3] || kindsEnd - kindsAt != t[5]) return false; // gen.py counted wrong
     const uint32_t *row = kinds.take(sequences.take(singles.take(t + 8, t[0]), t[1]), t[4]);
     helpers = row, combinations = helpers + t[6], marks = combinations + t[7];
@@ -255,6 +276,14 @@ void changed(const void *at, size_t size) {
 
 void enter(uint64_t code, uint64_t x0, uint64_t x1) { in(x0, x1, cellOf(code)); }
 uint64_t cell(uint64_t code) { return uint64_t(cellOf(code)); }
+#ifdef ARCHITECTURE_arm64ec
+uint64_t enterEc(unsigned which, uint64_t code) {
+    static uint64_t plain[2];
+    plain[which] = code;
+    pieces_ec[which] = active() ? static_cast<const void *>(cellOf(code)) : &plain[which];
+    return reinterpret_cast<uint64_t>(which ? pieces_fill_ec : pieces_enter_ec);
+}
+#endif
 
 static constexpr unsigned kField[] = {0, 5, 16, 10}, kOurs[] = {8, 12, 4, 20};
 static const Map::Entry *kindOf(uint32_t k, unsigned &mask) {
@@ -274,6 +303,7 @@ struct Step { Do what; uint8_t slot, from, length; uint32_t offset; uint64_t num
 constexpr unsigned kFrame = 0x510, kFirstV = 7, kNone = ~0u;
 constexpr uint8_t kSlots[] = {8, 9, 12, 13, 4, 5, 20, 8, 9, 10, 11, 12, 13, 14, 15, 4, 5, 6, 7, 20};
 static unsigned kept(unsigned slot) { return slot < kFirstV ? slot * 8 : 64 + (slot - kFirstV) * 16; } // from the stack pointer
+static bool wide() { return position != 29; } // the stack pointer of a 64-bit program is kept, see kinds.steps()
 struct Plan {
     Step steps[32];
     unsigned count = 0, used = 0;
@@ -359,7 +389,7 @@ struct Plan {
         if (exclusive && !(w >> 23 & 1 && !(w >> 21 & 1))) each(2, put); // what a compare and swap found, whether an exclusive store did
         if (!store && !(exclusive && (swap || !load))) each(0, put);
         for (unsigned i = 0; i < combinationCount; i++)
-            if (combinations[i] == used) { add(kBack, 0, 0, unsigned(__builtin_popcount(used)) + 1 + stack, helpers[Back + i * 2 + stack], uint64_t(cellOf(pc + 4))); return; }
+            if (combinations[i] == used) { add(kBack, 0, 0, unsigned(__builtin_popcount(used)) + 1 + (stack || wide()), helpers[Back + i * 2 + stack], uint64_t(cellOf(pc + 4))); return; }
         good = false;
     }
 };
@@ -395,7 +425,8 @@ static bool leaveChain(const Machine &m) {
     const auto *backs = kindsAt + helpers[Plan::Back];
     while (static_cast<const uint8_t *>(last->piece) < backs) last++;
     const uint64_t pc = codeOf(reinterpret_cast<void *>(last->number)) - 4;
-    if (*m.pc == uint64_t(kindsAt + helpers[Plan::Begin]) + 4) { *m.pc = pc; return true; } // the stack pointer is still its own
+    const uint64_t begun = *m.pc - uint64_t(kindsAt + helpers[Plan::Begin]);
+    if (begun >= 4 && begun <= (wide() ? 20 : 4)) { *m.pc = pc; return true; } // the stack pointer is still its own
     const Plan p(*reinterpret_cast<const uint32_t *>(pc), pc);
     unsigned now = p.count - 1 - unsigned(last - c), word = 0, inside = 0;
     while (p.steps[word].what != kWord) word++;
@@ -406,7 +437,8 @@ static bool leaveChain(const Machine &m) {
     const auto restore = [&](unsigned slot) { slot < kFirstV ? memcpy(&m.x[kSlots[slot]], frame + kept(slot), 8) : memcpy(v + 16 * kSlots[slot], frame + kept(slot), 16); };
     if (now <= word) {
         for (unsigned i = 0; i < now + (now < word && inside); i++) restore(p.steps[i].slot);
-        *m.sp += kFrame;
+        if (wide()) memcpy(m.sp, frame + kFrame - 8, 8);
+        else *m.sp += kFrame;
         *m.pc = pc;
         return true;
     }
@@ -422,7 +454,7 @@ static bool leaveChain(const Machine &m) {
     }
     for (unsigned s = 0; s < 20; s++) if (p.used >> s & 1) restore(s);
     uint64_t to = *m.sp + kFrame;
-    if (p.stack) memcpy(&to, frame + 56, 8);
+    if (p.stack || wide()) memcpy(&to, frame + 56, 8);
     *m.sp = to;
     *m.pc = pc + 4;
     return true;

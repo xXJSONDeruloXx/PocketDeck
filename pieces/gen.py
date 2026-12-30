@@ -1,6 +1,6 @@
 """Ready-made pieces of ARM64 code, for running FEX's output where no new code may be made.
 
-gen.py <out.S> <most sequences> [--ios] <32|64>=<file with code words, 0 between runs> ...
+gen.py <out.S> <most sequences> [--ios] <32|64|ec>=<file with code words, 0 between runs> ...
 --ios: nothing with x18, which iOS does not keep. Needs capstone.
 Other words run too, only slower: see kinds.py.
 
@@ -15,7 +15,7 @@ import sys
 
 import kinds
 
-REGISTERS = {32: (29, 17), 64: (23, 24)}  # position, scratch; also in pieces.cpp and FEX's Arm64Emitter.cpp
+REGISTERS = {32: (29, 17), 64: (23, 24), "ec": (24, 17)}  # position, scratch; also in pieces.cpp and Arm64Emitter.cpp. ec: 64-bit programs, with the registers of ARM64EC
 LONGEST = 6
 COND = "eq ne hs lo mi pl vs vc hi ls ge lt gt le al nv".split()
 
@@ -188,7 +188,7 @@ def main():
     tables = []
     for arg in sys.argv[4 if IOS else 3:]:
         bits, files = arg.split("=")
-        bits = int(bits)
+        bits = bits if bits == "ec" else int(bits)
         ip, t = REGISTERS[bits]
         words = []
         for f in files.split(","):
@@ -233,7 +233,7 @@ def main():
         for s in chosen:
             for n in range(2, len(s) + 1):
                 every.setdefault(s[:n], None)
-        p = "p%d_" % bits
+        p = "p32_" if bits == 32 else "p64_"
         out += [".p2align 4", ".globl NAME(%sfirst)" % p, "NAME(%sfirst):" % p]
         marks = []  # where each instruction begins, 1 added for the first of a piece
         starts = {}  # where each piece does
@@ -261,10 +261,12 @@ def main():
             piece(sequence[s], s)
         pieces = size
         # What gives a word without a piece its own, the way in, and the way back to a cell
-        save = [" sub sp, sp, #0xb30"] + [" stp x%d, x%d, [sp, #%d]" % (r, r + 1, 8 * r) for r in range(0, 30, 2)] + [" str x30, [sp, #240]"]
+        # A thread that comes from a Windows program may have its stack 8 bytes off, which no access through sp allows.
+        save = [" sub x%d, sp, #0xb40" % t, " and x%d, x%d, #~15" % (t, t), " str x0, [x%d]" % t, " mov x0, sp", " mov sp, x%d" % t, " str x0, [sp, #0xb30]", " str x1, [sp, #8]"]
+        save += [" stp x%d, x%d, [sp, #%d]" % (r, r + 1, 8 * r) for r in range(2, 30, 2)] + [" str x30, [sp, #240]"]
         save += [" mrs x0, nzcv", " str x0, [sp, #248]"] + [" stp q%d, q%d, [sp, #%d]" % (r, r + 1, 256 + 16 * r) for r in range(0, 32, 2)]
         load = [" ldr x0, [sp, #248]", " msr nzcv, x0"] + [" ldp q%d, q%d, [sp, #%d]" % (r, r + 1, 256 + 16 * r) for r in range(0, 32, 2)]
-        load += [" ldp x%d, x%d, [sp, #%d]" % (r, r + 1, 8 * r) for r in range(0, 30, 2)] + [" ldr x30, [sp, #240]", " add sp, sp, #0xb30"]
+        load += [" ldp x%d, x%d, [sp, #%d]" % (r, r + 1, 8 * r) for r in range(0, 30, 2)] + [" ldr x30, [sp, #240]", " ldr x%d, [sp, #0xb30]" % t, " mov sp, x%d" % t]
         again = [" ldr x%d, [x%d]" % (t, ip), " br x%d" % t]
         out += [".p2align 4", ".globl NAME(%sother)" % p, "NAME(%sother):" % p] + save + [" mov x0, x%d" % ip, " bl NAME(pieces_other)"] + load + again
         out += [".globl NAME(%sresume)" % p, "NAME(%sresume):" % p] + again
@@ -272,6 +274,9 @@ def main():
         out += [".globl NAME(%senter)" % p, "NAME(%senter):" % p, " stp x29, x30, [sp, #-32]!", " stp x23, x24, [sp, #16]", " mov x%d, x2" % ip, " adr x30, 1f"] + again + [
                 "1: ldp x23, x24, [sp, #16]", " ldp x29, x30, [sp], #32", " ret"]
         out += [".globl NAME(%send)" % p, "NAME(%send):" % p]
+        if bits == "ec":  # where Module.S goes with the CPU area in x17, which FEX then expects in x16: see enterEc in pieces.cpp
+            for i, name in enumerate(("pieces_enter_ec", "pieces_fill_ec")):
+                out += [".globl NAME(%s)" % name, "NAME(%s):" % name, " mov x16, x17", " adrp x%d, SYM(pieces_ec)" % ip, " add x%d, x%d, OFF(pieces_ec)" % (ip, ip), " ldr x%d, [x%d, #%d]" % (ip, ip, 8 * i)] + again
         # Each kind of instruction once, and what goes around it: see kinds.py
         out += [".p2align 4", ".globl NAME(%skinds)" % p, "NAME(%skinds):" % p]
         size, table, combinations = 0, [], set()
@@ -293,7 +298,7 @@ def main():
             if code:
                 add(code if code[-1][:4] == " br " else code + next_)
         out += [".globl NAME(%skindsend)" % p, "NAME(%skindsend):" % p]
-        print("%d-bit: %d pieces, %d sequences, %d kinds, %d words of code read" % (bits, len(ids), len(sequence), len(table), len(words)))
+        print("%s-bit: %d pieces, %d sequences, %d kinds, %d words of code read" % (bits, len(ids), len(sequence), len(table), len(words)))
         plain = lambda k: k not in LOOSE and (k & 0x3b000000 == 0x39000000 or k & 0x3f200c00 == 0x19000000 or k & 0x3b800000 == 0x29000000)
         singles = hashed([(k, 0, starts[i] | plain(k) << 31, i) for k, i in ids.items()])
         joined = hashed([(ids[s[0]] if len(s) == 2 else sequence[s[:-1]], ids[s[-1]], starts[i], i) for s, i in sequence.items()])
@@ -310,4 +315,5 @@ def main():
 if IOS:
     import capstone
     A64 = capstone.Cs(capstone.CS_ARCH_ARM64, capstone.CS_MODE_ARM)
-main()
+if __name__ == "__main__":
+    main()

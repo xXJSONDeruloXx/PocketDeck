@@ -1,9 +1,16 @@
-// A 32-bit Windows program that uses what games need from the CPU module. Prints "ok" or "FAILED" for each part.
+// A Windows program that uses what games need from the CPU module. Prints "ok" or "FAILED" for each part.
 // i686-w64-mingw32-clang -O1 guest.c -o guest32.exe -luser32
 #include <windows.h>
 #include <math.h>
 #include <setjmp.h>
 #include <stdio.h>
+#ifdef _WIN64
+#define HERE Rip
+#define STACK Rsp
+#else
+#define HERE Eip
+#define STACK Esp
+#endif
 
 static double ms(void) {
     LARGE_INTEGER t, f;
@@ -50,11 +57,11 @@ static ULONG_PTR address_seen;
 static LONG CALLBACK handler(EXCEPTION_POINTERS *e) {
     code_seen = e->ExceptionRecord->ExceptionCode;
     if (verbose) printf("guest: handler: code %08lx flags %lx at %p, %lu parameters, eip %08lx esp %08lx, context flags %lx, record %p context %p%c", code_seen,
-        e->ExceptionRecord->ExceptionFlags, e->ExceptionRecord->ExceptionAddress, e->ExceptionRecord->NumberParameters, e->ContextRecord->Eip, e->ContextRecord->Esp,
+        e->ExceptionRecord->ExceptionFlags, e->ExceptionRecord->ExceptionAddress, e->ExceptionRecord->NumberParameters, (DWORD)e->ContextRecord->HERE, (DWORD)e->ContextRecord->STACK,
         e->ContextRecord->ContextFlags, (void *)e->ExceptionRecord, (void *)e->ContextRecord, 10);
     fflush(stdout);
     address_seen = e->ExceptionRecord->NumberParameters > 1 ? e->ExceptionRecord->ExceptionInformation[1] : 0;
-    if (code_seen == EXCEPTION_BREAKPOINT) { e->ContextRecord->Eip++; return EXCEPTION_CONTINUE_EXECUTION; }
+    if (code_seen == EXCEPTION_BREAKPOINT) { e->ContextRecord->HERE++; return EXCEPTION_CONTINUE_EXECUTION; }
     longjmp(back, 1);
 }
 static int exceptions(void) {
@@ -224,6 +231,7 @@ int main(int argc, char **argv) {
     printf("guest: started, %d-bit, %d processors\n", (int)sizeof(void *) * 8, (int)GetActiveProcessorCount(0));
     fflush(stdout);
     if (argc > 1 && !strcmp(argv[1], "crash")) { void (*volatile nowhere)(void) = NULL; nowhere(); }
+    if (argc > 1 && !strcmp(argv[1], "jump")) { result("bad jump", bad_jump()); return 0; }
     result("deep stack", deep(300) == 300);
     result("files", files());
     result("changing code", changing_code());

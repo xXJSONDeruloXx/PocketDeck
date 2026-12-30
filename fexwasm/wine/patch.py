@@ -63,6 +63,8 @@ static int fexwasm_key( pthread_key_t *key )
 
 """
 change("build/ntdll-unix/loader_ios.c", [
+    ("    os_log_error( OS_LOG_DEFAULT, \"[Wine ntdll] FATAL: %{public}s\", buf );\n",
+     "    os_log_error( OS_LOG_DEFAULT, \"[Wine ntdll] FATAL: %{public}s\", buf );\n    dprintf( 2, \"fatal: %s\", buf );\n"),
     ("            pthread_key_create(&ios_teb_tls_key, NULL);\n", "            fexwasm_key(&ios_teb_tls_key);\n"),
     ("static void start_main_thread(void)\n{\n", KEY + "static void start_main_thread(void)\n{\n"),
     # A second program has its own data of ntdll. Where files run in place that is an image of its own, as Madeira already has it for programs of another kind.
@@ -389,6 +391,11 @@ change(W + "CMakeLists.txt", [
 ])
 forget = "  WebCpu::Forget(Address, Size);\n"
 change(W + "Module.cpp", [
+    ("  *Exception = FEX::Windows::HandleGuestException(Fault, *Exception, WowContext.Eip, WowContext.Eax, WowContext.Ecx);\n",
+     "  *Exception = FEX::Windows::HandleGuestException(Fault, *Exception, WowContext.Eip, WowContext.Eax, WowContext.Ecx);\n"
+     "  if (Exception->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && WowContext.Eip < 0x10000) { // a jump there: Core.cpp\n"
+     "    Exception->NumberParameters = 2;\n    Exception->ExceptionInformation[0] = EXCEPTION_EXECUTE_FAULT;\n"
+     "    Exception->ExceptionInformation[1] = WowContext.Eip;\n  }\n"),
     ("    FEXCore::DualMap::WriteOffset = static_cast<int64_t>(rw - rx);\n",
      "    FEXCore::DualMap::WriteOffset = static_cast<int64_t>(rw - rx);\n    FEXCore::Allocator::ios_fex_plain = rw == rx;\n"),
     ("void BTCpuProcessInit() {\n", '#include "Interface/Core/Pieces/pieces.h"\n#include "fexwasm/wine/WebCpu.inc"\n\nvoid BTCpuProcessInit() {\n'),
@@ -421,6 +428,58 @@ change(W + "Module.cpp", [
      "    std::this_thread::sleep_for(std::chrono::seconds(StartupSleep()));\n  }\n  WebCpu::ProcessInit();\n}\n"),
     ("  delete GetFrontendThreadData(ThreadState);\n", "  WebCpu::ThreadTerm(GetFrontendThreadData(ThreadState)->Web);\n  delete GetFrontendThreadData(ThreadState);\n"),
     ("void BTCpuNotifyMemoryDirty(void* Address, SIZE_T Size) {\n", "void BTCpuNotifyMemoryDirty(void* Address, SIZE_T Size) {\n" + forget),
+])
+
+# The module for 64-bit programs, with pieces
+A = "FEX/Source/Windows/ARM64EC/"
+change(A + "CMakeLists.txt", [
+    ("  target_link_options(arm64ecfex PRIVATE -static)\n", "  target_link_options(arm64ecfex PRIVATE -static -Wl,--section-alignment,65536)\n"),
+    ('target_include_directories(arm64ecfex PRIVATE\n', 'target_include_directories(arm64ecfex PRIVATE\n  "${CMAKE_SOURCE_DIR}/FEXCore/Source"\n'),
+])
+# Wine resolves an import to the ARM code itself. Where files run in place that lies inside ntdll, and the table has nothing for it.
+change(A + "Module.S", [
+    ("  ldr w11, [x17, x16, lsl #2]\n  add x11, x11, x9\n", "  ldr w17, [x17, x16, lsl #2]\n  cbz w17, end\n  add x11, x17, x9\n"),
+    # GetProcAddress gives the x64 stub of a function, the same bytes in every file: mov rax,rsp; mov [rax+32],rbx; push rbp; pop rbp; jmp <ARM code>
+    ("end:\n  ret\n", "end:\n  ldr x16, [x11]\n  movz x17, #0x8b48\n  movk x17, #0x48c4, lsl #16\n  movk x17, #0x5889, lsl #32\n  movk x17, #0x5520, lsl #48\n"
+     "  cmp x16, x17\n  b.ne 1f\n  ldursw x16, [x11, #10]\n  add x11, x11, x16\n  add x11, x11, #14\n1:\n  ret\n"),
+])
+change(A + "Module.cpp", [
+    ('#include "Windows/Common/SHMStats.h"\n', '#include "Windows/Common/SHMStats.h"\n#include "Interface/Core/Pieces/pieces.h"\n'),
+    ("  CTX->InitCore();\n  Exception::HandlerConfig.emplace(*CTX);\n",
+     '  if (const char* On = getenv("FEXPIECES"); On && (*On == \'1\' || *On == \'2\')) {\n    pieces::dump = *On == \'2\';\n'
+     '    pieces::say = [](const char* Line) { LogMan::Msg::EFmt("[fexwasm] {}", Line); };\n'
+     '    IosEcReturnWithRet = 0;     // a return comes in by the dispatcher\n    IosCallRetStackElided = 1;  // its register is one of pieces.cpp\n'
+     '    if (!pieces::start(true)) {\n      LogMan::Msg::EFmt("[fexwasm] the pieces have no memory");\n      return STATUS_NO_MEMORY;\n    }\n'
+     '    LogMan::Msg::EFmt("[fexwasm] guest code runs from pieces");\n  }\n  CTX->InitCore();\n  Exception::HandlerConfig.emplace(*CTX);\n'),
+    ("  Args->Rec = FEX::Windows::HandleGuestException(Fault, Rec, Args->Context.Pc, Args->Context.X8, Args->Context.X0);\n",
+     "  Args->Rec = FEX::Windows::HandleGuestException(Fault, Rec, Args->Context.Pc, Args->Context.X8, Args->Context.X0);\n"
+     "  if (Args->Rec.ExceptionCode == EXCEPTION_ACCESS_VIOLATION && Args->Context.Pc < 0x10000) { // a jump there: Core.cpp\n"
+     "    Args->Rec.NumberParameters = 2;\n    Args->Rec.ExceptionInformation[0] = EXCEPTION_EXECUTE_FAULT;\n"
+     "    Args->Rec.ExceptionInformation[1] = Args->Context.Pc;\n  }\n"),
+    ("  CPUArea.DispatcherLoopTopEnterEC() = EnterEC;\n", "  CPUArea.DispatcherLoopTopEnterEC() = pieces::enterEc(0, EnterEC);\n"),
+    ("  CPUArea.DispatcherLoopTopEnterECFillSRA() = EnterECFillSRA;\n", "  CPUArea.DispatcherLoopTopEnterECFillSRA() = pieces::enterEc(1, EnterECFillSRA);\n"),
+    ("    Cont = ResetToConsistentStateImpl(CPUArea, Exception, GuestContext, NativeContext);\n",
+     "    const pieces::Machine Machine {reinterpret_cast<uint64_t*>(NativeContext->X), reinterpret_cast<uint64_t*>(&NativeContext->Sp),\n"
+     "                                   reinterpret_cast<uint64_t*>(&NativeContext->Pc), reinterpret_cast<uint32_t*>(&NativeContext->Cpsr), NativeContext->V};\n"
+     "    if (pieces::active()) {\n      pieces::toCode(Machine);\n    }\n"
+     "    Cont = ResetToConsistentStateImpl(CPUArea, Exception, GuestContext, NativeContext);\n"
+     "    if (Cont && pieces::active()) {\n      pieces::toPiece(Machine);\n    }\n"),
+    ("          __builtin___clear_cache(reinterpret_cast<char*>(SmcPc), reinterpret_cast<char*>(SmcPc) + 4);\n",
+     "          if (pieces::active()) {\n            pieces::changed(reinterpret_cast<void*>(SmcPc), 4);\n          } else {\n"
+     "            __builtin___clear_cache(reinterpret_cast<char*>(SmcPc), reinterpret_cast<char*>(SmcPc) + 4);\n          }\n"),
+])
+
+# A program that jumps to a low address gets its access violation from FEX's own code for that. FEX would jump to address 0 itself: that ends the app without
+# the unlock, and in a 64-bit program it looks like native code that did it.
+change("FEX/FEXCore/Source/Interface/Core/Core.cpp", [
+    ("    LogMan::Msg::IFmt(\"[iOS] CompileBlock: REFUSING low/invalid RIP={:#x}\", GuestRIP);\n    return 0;\n",
+     "    LogMan::Msg::IFmt(\"[iOS] CompileBlock: REFUSING low/invalid RIP={:#x}\", GuestRIP);\n"
+     "    Frame->State.rip = GuestRIP;\n    return Frame->Pointers.GuestSignal_SIGSEGV;\n"),
+])
+change("FEX/FEXCore/Source/Interface/Core/JIT/JIT.cpp", [
+    ("      HostCode = static_cast<Context::ContextImpl*>(Thread->CTX)->CompileBlock(Frame, GuestRip, 0);\n",
+     "      HostCode = static_cast<Context::ContextImpl*>(Thread->CTX)->CompileBlock(Frame, GuestRip, 0);\n"
+     "      if (HostCode == Frame->Pointers.GuestSignal_SIGSEGV) return HostCode; // not to be linked: it takes the address from the state\n"),
 ])
 
 # An MMX register's upper half is not always clear: movdq2q and pmaddwd leave something there.
@@ -458,7 +517,7 @@ def app():
         ("static void code_pool_empty(void) {\n", "static void code_pool_empty(void) {\n"
          "    if (run == writable) { mmap(run, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE | MAP_FIXED, -1, 0); return; }\n"),
         ("    setenv(\"MADEIRA_EXE\", program, 1);\n", "    setenv(\"MADEIRA_EXE\", program, 1);\n"
-         "    setenv(\"WINE_SIGNED_CODE\", [NSString stringWithFormat:@\"%@/aarch64-windows/code.dylib:%@/aarch64-windows/proton.dylib\", folder, folder].fileSystemRepresentation, 1);\n"),
+         "    setenv(\"WINE_SIGNED_CODE\", [NSString stringWithFormat:@\"%@/aarch64-windows/code.dylib:%@/aarch64-windows/proton.dylib:%@/arm64ec-windows/code.dylib\", folder, folder, folder].fileSystemRepresentation, 1);\n"),
     ]:
         if t.count(old) != 1:
             raise SystemExit(f"Windows.m: found {t.count(old)} times: {old!r}")

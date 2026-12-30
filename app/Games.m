@@ -27,6 +27,8 @@ static void *lib;
 extern bool shell_signed(void);
 #import "WindowsFolder.h"
 static NSString *windows_folder(void) { return shell_signed() ? personal_windows() : classic_windows(); }
+// The 64-bit files run without the unlock only if their code came signed with them, see fexwasm/wine/signed.py.
+static bool signed_64bit(void) { return !shell_signed() || [NSFileManager.defaultManager fileExistsAtPath:[windows_folder() stringByAppendingPathComponent:@"arm64ec-windows/code.dylib"]]; }
 static bool load(void) {
     if (lib) return true;
     if (shell_signed() && !prepared_windows()) return false;
@@ -61,7 +63,7 @@ static NSString *put_together(NSString *proton) {
     for (NSString *n in [fm contentsOfDirectoryAtPath:own error:nil]) {
         NSString *from = [own stringByAppendingPathComponent:n], *here = [to stringByAppendingPathComponent:n];
         if (![n hasSuffix:@"-windows"]) { [fm createSymbolicLinkAtPath:here withDestinationPath:from error:nil]; continue; }
-        if (shell_signed() && [n hasPrefix:@"arm64ec"]) continue;  // nothing in there is signed, and the helper programs are here for ARM64 too
+        if ([n hasPrefix:@"arm64ec"] && !signed_64bit()) continue;  // the helper programs are here for ARM64 too
         [fm createDirectoryAtPath:here withIntermediateDirectories:YES attributes:nil error:nil];
         NSSet *mine = [NSSet setWithArray:[fm contentsOfDirectoryAtPath:from error:nil]];
         NSString *direct3d12 = [files stringByAppendingPathComponent:[n hasPrefix:@"i386"] ? @"lib/wine/vkd3d-proton/i386-windows" : @"lib/wine/vkd3d-proton/aarch64-windows"];
@@ -468,8 +470,8 @@ static bool run(char *const argv[], char *const env[], const char *folder, void 
     NSString *prefix = [data ? @(data) : [NSString stringWithFormat:@"%@/steamapps/compatdata/%s", library, id] stringByAppendingPathComponent:@"pfx"];
     NSString *steam = [prefix stringByAppendingPathComponent:@"drive_c/Program Files (x86)/Steam"], *apps = [steam stringByAppendingPathComponent:@"steamapps"];
     if (!make_prefix(@(argv[0]), prefix, library)) return false;
-    // Without the unlock only 32-bit programs run (fexwasm), and the one for install scripts is not. Steam asks for it again at the next start.
-    if (shell_signed() && !evaluator && !link && !is_32bit(program)) {
+    // The program for install scripts does not run without the unlock. Steam asks for it again at the next start.
+    if (!signed_64bit() && !evaluator && !link && !is_32bit(program)) {
         tell(@"This game needs the unlock", @"Steam runs without JIT now, and 64-bit Windows games can't run that way yet. Close DroidDeck, open it again and start Steam with JIT.", nil, nil);
         return false;
     }

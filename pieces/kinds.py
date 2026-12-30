@@ -189,13 +189,18 @@ def steps(ip, t, combinations, ios):
     """The pieces around the one for a kind, in the order that pieces.cpp counts on: None where there is none."""
     x, v = lambda i: "[sp, #%d]" % (8 * i), lambda i: "[sp, #%d]" % (64 + 16 * i)
     own = lambda r: r in (ip, t) or ios and r == 18
-    yield [" ldr x%d, [x%d, #8]" % (ip, ip), " sub sp, sp, #%d" % FRAME, " ldr x%d, [x%d]" % (t, ip), " br x%d" % t]
+    wide = ip != 29  # A 64-bit program may have its stack 8 bytes off, which no access through sp allows. So what sp was is kept, and an even one used.
+    if wide:
+        yield [" ldr x%d, [x%d, #8]" % (ip, ip), " mov x%d, sp" % t, " stp x%d, x%d, [x%d, #-16]" % (t, t, t), " sub x%d, x%d, #%d" % (t, t, FRAME), " and x%d, x%d, #~15" % (t, t),
+               " mov sp, x%d" % t, " ldr x%d, [sp, #%d]" % (t, FRAME - 8), " str x%d, %s" % (t, x(7)), " ldr x%d, [x%d]" % (t, ip), " br x%d" % t]
+    else:
+        yield [" ldr x%d, [x%d, #8]" % (ip, ip), " sub sp, sp, #%d" % FRAME, " ldr x%d, [x%d]" % (t, ip), " br x%d" % t]
     yield [" ldr x%d, [x%d, #8]" % (t, ip), " add x12, x12, x%d" % t]
     for i, s in enumerate(XS):
         yield [" str x%d, %s" % (s, x(i)), " ldr x%d, [x%d, #8]" % (s, ip)]
     for i, s in enumerate(XS):
         for r in range(33):
-            yield None if own(r) else [" str x%d, %s" % (s, x(i)), " add x%d, sp, #%d" % (s, FRAME) if r == 32 else " mov x%d, %s" % (s, "xzr" if r == 31 else "x%d" % r)]
+            yield None if own(r) else [" str x%d, %s" % (s, x(i)), (" ldr x%d, %s" % (s, x(7)) if wide else " add x%d, sp, #%d" % (s, FRAME)) if r == 32 else " mov x%d, %s" % (s, "xzr" if r == 31 else "x%d" % r)]
     for i, s in enumerate(XS):
         for j in range(7):
             yield [" str x%d, %s" % (s, x(i)), " ldr x%d, %s" % (s, x(j))]
@@ -222,7 +227,7 @@ def steps(ip, t, combinations, ios):
     for u in combinations:
         back = [" ldr x%d, %s" % (s, x(i)) for i, s in enumerate(XS) if u >> i & 1] + [" ldr q%d, %s" % (s, v(i)) for i, s in enumerate(VS) if u >> 7 + i & 1]
         go = [" ldr x%d, [x%d, #8]" % (ip, ip), " ldr x%d, [x%d]" % (t, ip), " br x%d" % t]
-        yield back + [" add sp, sp, #%d" % FRAME] + go
+        yield back + ([" ldr x%d, %s" % (t, x(7)), " mov sp, x%d" % t] if wide else [" add sp, sp, #%d" % FRAME]) + go
         yield back + [" ldr x%d, %s" % (t, x(7)), " mov sp, x%d" % t] + go
 
 
