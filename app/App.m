@@ -1,4 +1,5 @@
 // Steam: Valve's client for the Mac, with its own Chromium, in this app. The shell calls app_start when code can be loaded (shell.m).
+#include <sys/resource.h>
 #import <UIKit/UIKit.h>
 #include <sys/stat.h>
 #import <Metal/Metal.h>
@@ -259,25 +260,48 @@ static void tell_memory(void) {
     char line[512]; int k = 0;
     for (int t = 0; t < 256; t++) if (by[t] >> 20 >= 15 && k < 480) k += snprintf(line + k, sizeof line - k, " %d:%zu", t, by[t] >> 20);
     thread_act_array_t all; mach_msg_type_number_t count;
-    static struct { thread_t t; double used; } before[256];
-    char busy[600] = ""; int b = 0;
+    static uint64_t drawn, when;
+    uint64_t pictures = game_pictures(), now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    static struct { thread_t t; double used; uint64_t done, cycles; } before[256];
+    char busy[900] = ""; int b = 0;
     if (!task_threads(mach_task_self(), &all, &count)) {
         for (mach_msg_type_number_t j = 0; j < count; j++) {
             thread_extended_info_data_t e; mach_msg_type_number_t en = THREAD_EXTENDED_INFO_COUNT;
             if (!thread_info(all[j], THREAD_EXTENDED_INFO, (thread_info_t)&e, &en)) {
                 double used = (e.pth_user_time + e.pth_system_time) / 1e9; int k2 = all[j] / 256 % 256;
                 double spent = before[k2].t == all[j] ? used - before[k2].used : 0;
+                if (before[k2].t != all[j]) before[k2].cycles = 0;
                 before[k2].t = all[j]; before[k2].used = used;
-                if (spent > 0.4 && b < 540) b += snprintf(busy + b, sizeof busy - b, " %.30s=%.0f%%", e.pth_name[0] ? e.pth_name : "?", spent * 10);
+                if (spent <= 0.4 || b >= 800) goto next;
+                b += snprintf(busy + b, sizeof busy - b, " %.30s=%.0f%%", e.pth_name[0] ? e.pth_name : "?", spent * 10);
+                // PROC_PIDTHREADCOUNTS: for each kind of core the instructions, cycles, two times and the energy
+                extern int proc_pidinfo(int, int, uint64_t, void *, int);
+                struct { uint16_t kinds, no; uint32_t none; uint64_t of[4][5]; } c = {0};
+                thread_identifier_info_data_t id; mach_msg_type_number_t in = THREAD_IDENTIFIER_INFO_COUNT;
+                if (thread_info(all[j], THREAD_IDENTIFIER_INFO, (thread_info_t)&id, &in) || proc_pidinfo(getpid(), 34, id.thread_id, &c, sizeof c) <= 8) goto next;
+                uint64_t done = 0, cycles = 0;
+                for (int i = 0; i < c.kinds && i < 4; i++) done += c.of[i][0], cycles += c.of[i][1];
+                if (before[k2].cycles && cycles > before[k2].cycles && pictures > drawn)
+                    b += snprintf(busy + b, sizeof busy - b, "(%.1fM/%.1fM)", (cycles - before[k2].cycles) / 1e6 / (pictures - drawn), (done - before[k2].done) / 1e6 / (pictures - drawn));
+                before[k2].done = done; before[k2].cycles = cycles;
             }
+        next:
             mach_port_deallocate(mach_task_self(), all[j]);
         }
         vm_deallocate(mach_task_self(), (vm_address_t)all, count * sizeof *all);
     }
-    probe_log("busy:%s", busy);
-    static uint64_t drawn, when;
-    uint64_t pictures = game_pictures(), now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    probe_log("busy:%s", busy);  // (cycles/instructions a picture)
     if (pictures != drawn) probe_log("game: %.1f pictures a second", (pictures - drawn) * 1e9 / (now - when));
+    static struct rusage_info_v6 last;
+    struct rusage_info_v6 use;
+    extern int proc_pid_rusage(int, int, rusage_info_t *);
+    if (!proc_pid_rusage(getpid(), RUSAGE_INFO_V6, (rusage_info_t *)&use)) {
+        double cycles = use.ri_pcycles - last.ri_pcycles, seconds = (use.ri_user_ptime + use.ri_system_ptime - last.ri_user_ptime - last.ri_system_ptime) / 24e6;
+        double done = use.ri_pinstructions - last.ri_pinstructions, shown = pictures - drawn, energy = use.ri_energy_nj - last.ri_energy_nj;
+        if (last.ri_cycles && seconds > 0 && now > when) probe_log("fast cores: %.2f GHz, %.0f%% busy, %.2f instructions a cycle, %.1f million cycles a picture, all cores %.2f W",
+            cycles / seconds / 1e9, seconds * 1e11 / (now - when), done / cycles, shown > 0 ? cycles / shown / 1e6 : 0, energy / (now - when));
+        last = use;
+    }
     drawn = pictures; when = now;
     probe_log("memory: %llu MB in use, graphics %lu MB, by label%s, by the system's count graphics %lld media %lld network %lld own %llu compressed %llu", v.phys_footprint >> 20, (unsigned long)[MTLCreateSystemDefaultDevice() currentAllocatedSize] >> 20, line,
         v.ledger_tag_graphics_footprint >> 20, v.ledger_tag_media_footprint >> 20, v.ledger_tag_network_nonvolatile >> 20, v.internal >> 20, v.compressed >> 20);
