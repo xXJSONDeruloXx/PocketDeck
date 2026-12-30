@@ -82,7 +82,7 @@ def body(k, at, ip, t):
         if d != 31 and n != 31:
             return [number, dp(k & 0xe0000000 | 0x0b000000, d, n, t)]
         return [number, dp(k & 0xe0000000 | 0x0b200000 | (3 if k >> 31 else 2) << 13, d, n, t)]
-    if k & 0x1f800000 == 0x12000000:
+    if k & 0x1f800000 == 0x12000000 and not (d == 31 and k >> 29 & 3 != 3):  # with sp it is a piece of its own
         return [number, dp(k & 0xe0000000 | 0x0a000000, d, n, t)]
     if k & 0x3b000000 == 0x39000000 and k & 0x3ffc00 == 0 or k & 0x3b200c00 == 0x38000000:
         if k & 0x3b000000 == 0x39000000 and k not in LOOSE:
@@ -136,7 +136,7 @@ def own_control(k, at, ip, t):
     # Native code that was jumped to returns to where the program would have: that may be native itself, when it was called from there.
     after = [" mov x%d, x30" % ip, " adr x30, 2f"], ["2:"] + native(t, ip, "3f") + to() + ["3: ret x%d" % ip]
     if k & 0x7c000000 == 0x34000000 and k & 31 in OWN:
-        test = control(k & ~31 | t, at, ip, t)
+        test = control(k & ~31 | t, at, ip, t, ours=False)
         return load(t, k & 31) + test
     if k & 0xff9ffc1f != 0xd61f0000 or k >> 21 & 3 > 2:
         return None
@@ -155,7 +155,7 @@ def own_control(k, at, ip, t):
     return out + ["1: mov x%d, x%d" % (t, ip)] + after[0] + [" br x%d" % t] + after[1]
 
 
-def control(k, at, ip, t, out=None):
+def control(k, at, ip, t, out=None, ours=True):
     """How the piece ends for a jump, at cells after its first one. out: a label for the jump, when the piece goes on where it is not taken."""
     go = [" ldr x%d, [x%d, #%d]!" % (t, ip, at + 16), " br x%d" % t]
     jump = [" ldr x%d, [x%d, #%d]" % (ip, ip, at + 8), " ldr x%d, [x%d]" % (t, ip), " br x%d" % t]
@@ -164,7 +164,7 @@ def control(k, at, ip, t, out=None):
         lines = control(k, at, ip, t)
         n = next(i for i, line in enumerate(lines) if line[-2:] == "1f")
         return lines[:n] + [lines[n][:-2] + "%df" % out], ["%d:" % out] + jump
-    if OWN and k & 31 != t:
+    if OWN and ours:
         lines = own_control(k, at, ip, t)
         if lines:
             return lines
