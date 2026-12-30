@@ -304,12 +304,18 @@ static NSDictionary *pinned_packages(NSString *v) {
     // Require the same core inventory as tools/pin_steam.py before downloading or launching.
     for (NSString *key in @[FOR_WINDOWS, @"bins_osx", @"bins_client_osx", @"webkit_osx", @"webhelpers_osx", @"steamui_websrc_all"])
         if (!packages[key]) return nil;
+    NSCharacterSet *badName = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"].invertedSet;
+    NSCharacterSet *badFile = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-"].invertedSet;
+    NSCharacterSet *badHash = [NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"].invertedSet;
     for (NSString *name in packages) {
         NSArray *p = packages[name];
-        if (![p isKindOfClass:NSArray.class] || p.count != 3 || ![p[0] isKindOfClass:NSString.class] ||
-            ![p[0] hasPrefix:[name stringByAppendingString:@".zip."]] || [p[0] containsString:@"/"] ||
-            ![p[1] isKindOfClass:NSString.class] || [p[1] length] != 64 ||
-            ![p[2] isKindOfClass:NSNumber.class] || [p[2] longLongValue] <= 0) return nil;
+        NSString *prefix = [name stringByAppendingString:@".zip."];
+        if (!name.length || [name rangeOfCharacterFromSet:badName].location != NSNotFound ||
+            ![p isKindOfClass:NSArray.class] || p.count != 3 || ![p[0] isKindOfClass:NSString.class] ||
+            ![p[0] hasPrefix:prefix] || [p[0] length] == prefix.length || [p[0] rangeOfCharacterFromSet:badFile].location != NSNotFound ||
+            ![p[1] isKindOfClass:NSString.class] || [p[1] length] != 64 || [p[1] rangeOfCharacterFromSet:badHash].location != NSNotFound ||
+            ![p[2] isKindOfClass:NSNumber.class] || CFGetTypeID((__bridge CFTypeRef)p[2]) == CFBooleanGetTypeID() ||
+            CFNumberIsFloatType((__bridge CFNumberRef)p[2]) || [p[2] longLongValue] <= 0) return nil;
     }
     return packages;
 }

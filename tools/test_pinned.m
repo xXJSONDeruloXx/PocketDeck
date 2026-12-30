@@ -93,6 +93,22 @@ int main(void) { @autoreleasepool {
         if (valve_pinned_here() || valve_local(steam, false) || valve_download_pinned(^(double part) {})) ++incomplete;
     }
     if (![data writeToFile:manifest atomically:YES]) abort();
+    int invalid = 0;
+    for (NSArray *entry in @[
+        @[@"resources_all.zip.test", real, @YES],
+        @[@"resources_all.zip.test", real, @1.5],
+        @[@"resources_all.zip.", real, @(zip.length)],
+        @[@"resources_all.zip.bad?query", real, @(zip.length)],
+        @[@"resources_all.zip.test", [real stringByReplacingCharactersInRange:NSMakeRange(0, 1) withString:@"z"], @(zip.length)]
+    ]) {
+        NSMutableDictionary *broken = packages.mutableCopy;
+        broken[@"resources_all"] = entry;
+        NSData *bad = [NSJSONSerialization dataWithJSONObject:@{@"packages":broken, @"version":@"42"} options:0 error:nil];
+        if (![bad writeToFile:manifest atomically:YES]) abort();
+        if (pinned_packages(@"42")) invalid++;
+    }
+    if (![data writeToFile:manifest atomically:YES]) abort();
+    printf("invalidMetadataAccepted=%d\n", invalid);
     printf("incompleteAccepted=%d\n", incomplete);
     int repaired = valve_pinned_here() && valve_local(steam, false) && valve_here();
     printf("ready=%d selected=%d missingReceipt=%d repaired=%d\n", ready, started, missing, repaired);
@@ -104,5 +120,5 @@ int main(void) { @autoreleasepool {
         [FM fileExistsAtPath:[folder stringByAppendingPathComponent:@"legacycompat/sample.txt"]];
     printf("offline=%d recovery=%d downloads=%d\n", refused, recovered, attempts);
     if (![FM removeItemAtPath:base error:nil]) abort();
-    return incomplete || ready || started || missing || stale || mismatch || !repaired || !refused || !recovered || attempts != 2;
+    return invalid || incomplete || ready || started || missing || stale || mismatch || !repaired || !refused || !recovered || attempts != 2;
 }}
