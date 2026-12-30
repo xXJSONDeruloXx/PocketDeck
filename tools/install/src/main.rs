@@ -174,7 +174,7 @@ async fn main() -> Result<(), Report> {
             };
             let mut signer = signed_in().await?;
             let phone = phone.to_provider(UsbmuxdAddr::from_env_var()?, SERVICE);
-            signer.install_app(&phone, app.into(), true, None::<fn(f32) -> std::future::Ready<()>>, None).await?;
+            signer.install_app(&phone, app.into(), None::<fn(f32) -> std::future::Ready<()>>, None).await?;
             println!("{}", signer.get_team().await?.team_id);
         }
         _ => bail!("install login | check | logout | certs | revoke <serial> | <app.ipa>"),

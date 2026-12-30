@@ -109,3 +109,5 @@ int main(void) {
 NSArray<NSString *> *own_games(void) { abort(); }
 void own_game_add(UIViewController *on, void (^said)(NSString *, bool)) { abort(); }
 void own_game_remove(NSString *name) { abort(); }
+NSArray<NSDictionary *> *storage_list(void) { abort(); }
+long long storage_free(void) { return 0; }
