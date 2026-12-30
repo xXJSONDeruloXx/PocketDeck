@@ -451,6 +451,13 @@ swap("FEX/Source/Windows/WOW64/Module.cpp", [("  void MarkGuestExecutableRange(F
 
   void MarkGuestExecutableRange(FEXCore::Core::InternalThreadState* Thread, uint64_t Start, uint64_t Length) override {""")])
 
+# After Mono (Unity) has changed its own code, the 64-bit module looked up its thread through x18, which iOS clears at will.
+swap("FEX/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp", [
+    ("#ifdef ARCHITECTURE_arm64ec\n  ldr(TMP2, ARMEmitter::XReg::x18, TEB_CPU_AREA_OFFSET);\n  strb(ARMEmitter::WReg::zr, ",
+     "#ifdef ARCHITECTURE_arm64ec\n  mrs(TMP2, ARMEmitter::SystemRegister::TPIDRRO_EL0);\n  and_(ARMEmitter::Size::i64Bit, TMP2, TMP2, ~7ULL);\n"
+     "  ldr(TMP2, TMP2, IosTebTsdOffset);\n  ldr(TMP2, TMP2, TEB_CPU_AREA_OFFSET);\n  strb(ARMEmitter::WReg::zr, "),
+])
+
 # Where a game shows a picture, our compositor makes the one for the display of it (Gamescope.m).
 swap(METAL, [("  int mode = g_madeira_vsync_mode;\n  {   /* madeira-bcd fps-gov", """  extern id gamescope_finish(id commands, id picture);
   struct unixcall_generic_obj_obj_noret one = *params;
