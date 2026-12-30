@@ -1398,6 +1398,15 @@ swap("dxmt/src/d3d9/d3d9_device.cpp", [
       unhookFocusWindowProc();""", """      unhookFocusWindowProc();
       leaveFullscreenWindow();"""),
 ])
+# An object that the shim hands out keeps its device, as the later step from no reference to one does. Without this every one released took one from the device,
+# which was gone soon after (Portal).
+swap("dxmt/src/d3d9shim/d3d9shim_object.c", [("""    set_device_field(&impl->o.hdr, device);
+    set_usage(&impl->o.hdr, usage);
+""", """    set_device_field(&impl->o.hdr, device);
+    if ((flags & D3D9SHIM_F_DEVICE_CHILD) && device)
+        obj_addref_locked(device);
+    set_usage(&impl->o.hdr, usage);
+""")])
 swap("dxmt/src/d3d9shim/d3d9shim_object.h", [("    HWND           focus_window;", "    HWND           hooked_window;" + chr(10) + "    HWND           focus_window;")])
 swap("dxmt/src/d3d9shim/d3d9shim_window.c", [
     ("""    focus = extra->focus_window;
