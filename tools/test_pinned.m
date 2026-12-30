@@ -76,6 +76,10 @@ int main(void) { @autoreleasepool {
     if (![hash writeToFile:receipt atomically:YES encoding:NSUTF8StringEncoding error:nil]) abort();
     NSString *folder = at(@"42", @"resources_all");
     if (![FM removeItemAtPath:folder error:nil]) abort();
+    if (![FM createDirectoryAtPath:folder withIntermediateDirectories:NO attributes:nil error:nil]) abort();
+    int empty = valve_pinned_here() || valve_local(steam, false) != nil;
+    printf("emptyPackageAccepted=%d\n", empty);
+    if (![FM removeItemAtPath:folder error:nil]) abort();
     int stale = valve_pinned_here() || valve_local(steam, false) != nil;
     put([folder stringByAppendingPathComponent:@"sample"]);
     NSString *note = at(@"42", @"have/resources_all");
@@ -112,13 +116,15 @@ int main(void) { @autoreleasepool {
     printf("incompleteAccepted=%d\n", incomplete);
     int repaired = valve_pinned_here() && valve_local(steam, false) && valve_here();
     printf("ready=%d selected=%d missingReceipt=%d repaired=%d\n", ready, started, missing, repaired);
-    if (![FM removeItemAtPath:folder error:nil]) abort();
+    if (![FM removeItemAtPath:[folder stringByAppendingPathComponent:@"sample"] error:nil]) abort();
+    put(at(@"42", @"bins_osx/keep"));
     Tell progress = ^(double value) {};
     bool refused = !valve_download_pinned(progress) && !valve_pinned_here() && ![FM fileExistsAtPath:note];
     answer = zip;
     bool recovered = valve_download_pinned(progress) && valve_pinned_here() &&
+        [FM fileExistsAtPath:at(@"42", @"bins_osx/keep")] &&
         [FM fileExistsAtPath:[folder stringByAppendingPathComponent:@"legacycompat/sample.txt"]];
     printf("offline=%d recovery=%d downloads=%d\n", refused, recovered, attempts);
     if (![FM removeItemAtPath:base error:nil]) abort();
-    return invalid || incomplete || ready || started || missing || stale || mismatch || !repaired || !refused || !recovered || attempts != 2;
+    return empty || invalid || incomplete || ready || started || missing || stale || mismatch || !repaired || !refused || !recovered || attempts != 2;
 }}

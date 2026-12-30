@@ -171,9 +171,13 @@ static NSString *read_list(NSString *system, NSMutableDictionary *files, NSMutab
 
 // A receipt may survive a missing directory or a failed unpack. Reuse
 // only a real directory and the receipt for the payload we expect.
-static bool present(NSString *version, NSString *package, NSString *hash) {
+static bool has_entries(NSString *dir) {
     struct stat st;
-    if (lstat(at(version, package).fileSystemRepresentation, &st) || !S_ISDIR(st.st_mode)) return false;
+    if (lstat(dir.fileSystemRepresentation, &st) || !S_ISDIR(st.st_mode)) return false;
+    return [FM enumeratorAtPath:dir].nextObject != nil;
+}
+static bool present(NSString *version, NSString *package, NSString *hash) {
+    if (!has_entries(at(version, package))) return false;
     NSString *note = at(version, [@"have/" stringByAppendingString:package]);
     return [[NSString stringWithContentsOfFile:note encoding:NSUTF8StringEncoding error:nil] isEqual:hash];
 }
@@ -235,7 +239,7 @@ static NSString *install_packages(NSString *version, NSDictionary *files, NSDict
             unlink(zip.fileSystemRepresentation);
             probe_log("update: %s, %.1f MB, hash matches", p.UTF8String, d.length / 1e6);
         }
-        if (windowsPart && !windows_files(version)) return nil;
+        if (!has_entries(to) || (windowsPart && !windows_files(version))) return nil;
         if (![hash writeToFile:at(version, note) atomically:YES encoding:NSUTF8StringEncoding error:nil]) return nil;
     }
     if (![NSData.data writeToFile:at(version, @"complete") atomically:YES]) return nil;
