@@ -1,6 +1,9 @@
 // Pairs the app with the iPhone it runs on, starts the helper that unlocks the app, and hears from it how it went.
 #import "Unlock.h"
 #include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <Network/Network.h>
+#include <stdatomic.h>
 #include <unistd.h>
 #include <poll.h>
 
@@ -81,6 +84,22 @@ void pair_begin(void (^ready)(void), void (^done)(NSString *)) {
 
 // Unlocking
 
+static void watch_network(nw_interface_type_t type, atomic_bool *there) {
+    nw_path_monitor_t monitor = nw_path_monitor_create_with_type(type);
+    nw_path_monitor_set_queue(monitor, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+    nw_path_monitor_set_update_handler(monitor, ^(nw_path_t path) { atomic_store(there, nw_path_get_status(path) == nw_path_status_satisfied); });
+    nw_path_monitor_start(monitor);
+}
+static atomic_bool wifi, mobile;
+static void watch_networks(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        watch_network(nw_interface_type_wifi, &wifi);
+        watch_network(nw_interface_type_cellular, &mobile);
+    });
+}
+bool unlock_mobile_data(void) { watch_networks(); return !atomic_load(&wifi) && atomic_load(&mobile); }
+
 static void hear(int s, void (^said)(int)) {
     int c = poll(&(struct pollfd){s, POLLIN}, 1, 10000) > 0 ? accept(s, NULL, NULL) : -1, outcome = UNLOCK_FAILED;
     close(s);
@@ -102,6 +121,17 @@ static NSArray<NSString *> *place(void) {
                                               encoding:NSUTF8StringEncoding error:nil];
     NSArray *part = [[own stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] componentsSeparatedByString:@" "];
     return part.count == 2 ? part : @[@"10.7.0.1", @"49152"];
+}
+bool unlock_vpn(void) {
+    if (![place()[0] isEqual:@"10.7.0.1"]) return true;
+    bool on = false;
+    struct ifaddrs *all = NULL;
+    if (getifaddrs(&all)) return false;
+    for (struct ifaddrs *i = all; i; i = i->ifa_next)
+        if (i->ifa_addr && i->ifa_addr->sa_family == AF_INET && !strncmp(i->ifa_name, "utun", 4) &&
+            ((struct sockaddr_in *)i->ifa_addr)->sin_addr.s_addr == inet_addr("172.19.0.1")) on = true;  // what Clash Mi gives its own end
+    freeifaddrs(all);
+    return on;
 }
 // A local read or socket error is not a rejection. Setup discards the saved data on NOT_PAIRED.
 void unlock_look(void (^said)(int)) {
