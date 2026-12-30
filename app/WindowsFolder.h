@@ -33,7 +33,8 @@ static inline NSString *classic_windows(void) {
     if (lstat(mark.fileSystemRepresentation, &st)) {
         if (errno != ENOENT) return separate;
         for (NSString *name in @[@"libwindows.dylib", @"windows.state", @"aarch64-windows",
-                                 @"i386-windows", @"compat", @"cacert.pem", @"without.txt"])
+                                 @"arm64ec-windows", @"i386-windows", @"libvulkan_kosmickrisp.dylib",
+                                 @"compat", @"cacert.pem", @"without.txt"])
             if (!lstat([root stringByAppendingPathComponent:name].fileSystemRepresentation, &st) || errno != ENOENT) return separate;
     }
     for (NSString *name in @[@"web", @"prepared", @"aarch64-windows/code.dylib"])

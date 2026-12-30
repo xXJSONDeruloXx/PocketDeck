@@ -77,7 +77,7 @@ int main(void) { @autoreleasepool {
     NSData *incomplete = [[NSData alloc] initWithBase64EncodedString:@"UEsDBBQAAAAAAAAAIQDuQOUFBwAAAAcAAAAXAAAAbGVnYWN5Y29tcGF0L3NhbXBsZS50eHRmaXh0dXJlUEsBAhQDFAAAAAAAAAAhAO5A5QUHAAAABwAAABcAAAAAAAAAAAAAAIABAAAAAGxlZ2FjeWNvbXBhdC9zYW1wbGUudHh0UEsFBgAAAAABAAEARQAAADwAAAAAAA==" options:0];
     NSData *good = [[NSData alloc] initWithBase64EncodedString:@"UEsDBBQAAAAAAAAAIQDuQOUFBwAAAAcAAAAQAAAAbGlid2luZG93cy5keWxpYmZpeHR1cmVQSwMEFAAAAAAAAAAhAO5A5QUHAAAABwAAAA0AAAB3aW5kb3dzLnN0YXRlZml4dHVyZVBLAQIUAxQAAAAAAAAAIQDuQOUFBwAAAAcAAAAQAAAAAAAAAAAAAACAAQAAAABsaWJ3aW5kb3dzLmR5bGliUEsBAhQDFAAAAAAAAAAhAO5A5QUHAAAABwAAAA0AAAAAAAAAAAAAAIABNQAAAHdpbmRvd3Muc3RhdGVQSwUGAAAAAAIAAgB5AAAAZwAAAAAA" options:0];
     int failed=0;
-    NSArray *cases=@[@"first",@"replace",@"commit-error",@"wrong-size",@"wrong-hash",@"stale-zip",@"http",@"malformed",@"staging",@"incomplete",@"prepared",@"prepared-error",@"prepared-web",@"prepared-proton",@"prepared-loader",@"prepared-i386",@"prepared-arm",@"prepared-compat",@"prepared-cert",@"prepared-list",@"fallback",@"fallback-hash",@"fallback-offline",@"insecure"];
+    NSArray *cases=@[@"first",@"replace",@"commit-error",@"wrong-size",@"wrong-hash",@"stale-zip",@"http",@"malformed",@"staging",@"incomplete",@"prepared",@"prepared-error",@"prepared-web",@"prepared-proton",@"prepared-loader",@"prepared-i386",@"prepared-arm",@"prepared-compat",@"prepared-cert",@"prepared-list",@"prepared-ec",@"prepared-driver",@"fallback",@"fallback-hash",@"fallback-offline",@"insecure"];
     for (NSString *name in cases) @autoreleasepool {
         scenario=name;
         requests=0;
@@ -90,7 +90,9 @@ int main(void) { @autoreleasepool {
         if (!first && (![FM createDirectoryAtPath:live withIntermediateDirectories:NO attributes:nil error:nil] ||
                        ![good writeToFile:old atomically:YES])) abort();
         BOOL personal=[name hasPrefix:@"prepared"];
-        NSString *marker=[name isEqual:@"prepared-i386"] ? @"i386-windows/ntdll.dll" :
+        NSString *marker=[name isEqual:@"prepared-ec"] ? @"arm64ec-windows/ntdll.dll" :
+            [name isEqual:@"prepared-driver"] ? @"libvulkan_kosmickrisp.dylib" :
+            [name isEqual:@"prepared-i386"] ? @"i386-windows/ntdll.dll" :
             [name isEqual:@"prepared-arm"] ? @"aarch64-windows/bcrypt.dll" :
             [name isEqual:@"prepared-compat"] ? @"compat" :
             [name isEqual:@"prepared-cert"] ? @"cacert.pem" :
