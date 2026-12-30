@@ -327,6 +327,14 @@ void *valve_symbol(const char *library, const char *name) {
     void *lib = valve_load(library);
     return lib ? dlsym(lib, name) : NULL;
 }
+// The same for a function that has no name, by its place in the library
+extern void *valve_pieces_at(const char *, uint64_t) __attribute__((weak));
+void *valve_at(const char *library, uint64_t offset) {
+    if (in_pieces) return valve_pieces_at(library, offset);
+    Dl_info i;
+    void *f = valve_symbol(library, "CreateInterface");
+    return f && dladdr(f, &i) ? (char *)i.dli_fbase + offset : NULL;
+}
 void *valve_load(const char *name) {
     if (in_pieces) for (int i = 0; i < FILES; i++) if (files[i].kind == STEAM && !strcmp(leaf(files[i].path), name)) return &files[i];
     CFTimeInterval began = CFAbsoluteTimeGetCurrent();

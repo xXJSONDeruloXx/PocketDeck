@@ -386,6 +386,10 @@ extern "C" bool valve_pieces_load(const char *const *paths, int count, char **ar
     fprintf(stderr, "pieces: %llu words, %llu go the slower way\n", c.code, c.chains);
     return true;
 }
+extern "C" void *valve_pieces_at(const char *library, uint64_t offset) {
+    Image *i = imageNamed(library);
+    return i ? reinterpret_cast<void *>(way(uint64_t(i->base) + offset)) : nullptr;
+}
 extern "C" void *valve_pieces_symbol(const char *library, const char *name) { return reinterpret_cast<void *>(valve_symbol(library, (std::string("_") + name).c_str())); }
 #define main valve_main
 extern "C"
