@@ -8,10 +8,12 @@ FEX's code stays data. Each of its instructions has a cell: the piece that does 
 instruction itself and a jump to the piece of the next cell, so FEX's registers and flags are the real ones. Only two are taken from FEX: the
 position (a cell's address) and a scratch register. See pieces.cpp.
 """
-import collections
+import os
 import re
 import struct
 import sys
+
+import numpy as np
 
 import kinds
 
@@ -180,6 +182,45 @@ def common(bits):
                 yield k | r << 5
 
 
+def often(run, last, keys, most):
+    """The sequences that save the most jumps. run: the number of each word's piece, 0 for none; last: where a sequence must end."""
+    n, found = len(run), []
+    names, good = run.astype("u8"), (run != 0) & ~last
+    for length in range(2, LONGEST + 1):
+        at = np.flatnonzero(good[:n - length + 1] & (run[length - 1:] != 0))
+        # The number of all but its last word, and that word: numbered again, they name the sequence
+        _, first, name, count = np.unique(names[at] << np.uint64(32) | run[at + length - 1], return_index=True, return_inverse=True, return_counts=True)
+        some = np.flatnonzero(count > 2)
+        found.append(np.stack([count[some] * (length - 1), np.full(len(some), length), at[first[some]]]))
+        names, good = np.zeros(n, "u8"), np.zeros(n, bool)
+        names[at], good[at] = name + 1, ~last[at + length - 1]
+    saved, length, at = np.concatenate(found, axis=1)
+    best = np.lexsort((at, length, -saved))[:most]
+    return [tuple(keys[i - 1] for i in run[a:a + l].tolist()) for a, l in zip(at[best].tolist(), length[best].tolist())]
+
+
+def uses(run, joined, n):
+    """How often each of n pieces is used when the code runs from its beginning to its end, as pieces.cpp chooses them. joined: (piece, piece of the next word, both, length)"""
+    piece, length = run.copy(), np.ones(len(run), "u4")
+    at, longest = np.flatnonzero(run), piece.astype("u8")
+    for l in range(2, LONGEST + 1):
+        rows = np.array(sorted((a << 32 | b, i) for a, b, i, m in joined if m == l), "u8").reshape(-1, 2)
+        at = at[at < len(run) - l + 1]
+        if not len(rows) or not len(at):
+            break
+        want = longest[at] << np.uint64(32) | run[at + l - 1]
+        row = np.minimum(np.searchsorted(rows[:, 0], want), len(rows) - 1)
+        good = rows[row, 0] == want
+        at = at[good]
+        longest[at] = rows[row[good], 1]
+        piece[at], length[at] = longest[at], l
+    steps, i, taken = length.tolist(), 0, []
+    while i < len(steps):
+        taken.append(i)
+        i += steps[i]
+    return np.bincount(piece[taken], minlength=n).tolist()
+
+
 def main():
     most = int(sys.argv[2])
     out = ["#ifdef __APPLE__", "#define SYM(x) _##x@PAGE", "#define OFF(x) _##x@PAGEOFF", "#define NAME(x) _##x", "#define DATA .section __TEXT,__const", "#else",
@@ -190,17 +231,16 @@ def main():
         bits, files = arg.split("=")
         bits = bits if bits == "ec" else int(bits)
         ip, t = REGISTERS[bits]
-        words = []
-        for f in files.split(","):
-            raw = open(f, "rb").read()
-            words += struct.unpack("<%dI" % (len(raw) // 4), raw) + (0,)
-        keys = [key(w) if w else 0 for w in words]
+        words = np.concatenate([part for f in files.split(",") for part in (np.fromfile(f, "<u4", count=os.path.getsize(f) // 4), np.zeros(1, "<u4"))])
+        different, where = np.unique(words, return_inverse=True)
+        different = different.tolist()
+        keys = [key(w) if w else 0 for w in different]
         if IOS:
             bad = {k for k in set(keys) if k and not usable(k)}
             keys = [0 if k in bad else k for k in keys]
         # A load without an offset stays as it is unless others with the same key have one.
         LOOSE.clear()
-        for w, k in zip(words, keys):
+        for w, k in zip(different, keys):
             if k != w:
                 LOOSE.add(k)
         single = {}
@@ -215,19 +255,8 @@ def main():
                     single[k] = code
         ids = {k: i + 1 for i, k in enumerate(single)}
         # Sequences: what they save is how often they occur times the jumps they do without. A jump may only end one.
-        count = collections.Counter()
-        for i, k in enumerate(keys):
-            if k not in ids or is_control(k):
-                continue
-            run = [k]
-            for j in range(i + 1, min(i + LONGEST, len(keys))):
-                if keys[j] not in ids:
-                    break
-                run.append(keys[j])
-                count[tuple(run)] += 1
-                if is_control(keys[j]):
-                    break
-        chosen = [s for s, _ in sorted(((s, n * (len(s) - 1)) for s, n in count.items() if n > 2), key=lambda x: (-x[1], x[0]))[:most]]
+        run = np.array([ids.get(k, 0) for k in keys], "u4")[where]
+        chosen = often(run, np.array([k in ids and is_control(k) for k in keys])[where], list(ids), most)
         # Each prefix of a sequence is one too, so that pieces.cpp can go on from one to the next.
         every = {}
         for s in chosen:
@@ -253,12 +282,12 @@ def main():
                     return
                 add(body(k, 16 * n, ip, t))
             add([" ldr x%d, [x%d, #%d]!" % (t, ip, 16 * len(ks)), " br x%d" % t])
-        for k, i in ids.items():
-            piece(i, [k])
-        sequence = {}
-        for s in every:
-            sequence[s] = len(ids) + len(sequence) + 1
-            piece(sequence[s], s)
+        sequence = {s: len(ids) + n + 1 for n, s in enumerate(every)}
+        # Those that are used most lie together: a jump to one that is not in the processor's caches costs twice as much.
+        content = [None] + [[k] for k in ids] + list(sequence)
+        used = uses(run, [(ids[s[0]] if len(s) == 2 else sequence[s[:-1]], ids[s[-1]], i, len(s)) for s, i in sequence.items()], len(content))
+        for i in sorted(range(1, len(content)), key=lambda i: (i != 1, -used[i], i)):
+            piece(i, content[i])
         pieces = size
         # What gives a word without a piece its own, the way in, and the way back to a cell
         # A thread that comes from a Windows program may have its stack 8 bytes off, which no access through sp allows.
