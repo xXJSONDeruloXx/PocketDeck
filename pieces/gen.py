@@ -190,7 +190,11 @@ def main():
             if k != w:
                 LOOSE.add(k)
         single = {}
-        for k in list(common(bits)) + sorted(set(keys)):
+        known = kinds.kinds(sorted(set(keys) - {0}), key)
+        # The program's registers in every combination, as no recording has them all
+        others = sorted(k for k in kinds.relatives(sorted(set(keys) - {0}), known, bits) - set(keys) if kinds.text(k))
+        LOOSE.update(k for k in others if k & 0x3b000000 == 0x39000000 or k & 0x3f200c00 == 0x19000000 or k & 0x3b800000 == 0x29000000)
+        for k in list(common(bits)) + sorted(set(keys)) + others:
             if k and k not in single:
                 code = control(k, 0, ip, t) if is_control(k) else body(k, 0, ip, t)
                 if code is not None:
@@ -258,7 +262,7 @@ def main():
         out += [".p2align 4", ".globl NAME(%skinds)" % p, "NAME(%skinds):" % p]
         size, table, combinations = 0, [], set()
         next_ = [" ldr x%d, [x%d, #16]!" % (t, ip), " br x%d" % t]
-        known, kept = kinds.kinds(sorted(set(keys) - {0}), key), set(LOOSE)
+        kept = set(LOOSE)
         for (k, mask), info in known.items():
             LOOSE.add(k)
             code = body(k, 0, ip, t)

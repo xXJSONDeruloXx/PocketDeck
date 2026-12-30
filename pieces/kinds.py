@@ -224,3 +224,46 @@ def steps(ip, t, combinations, ios):
         go = [" ldr x%d, [x%d, #8]" % (ip, ip), " ldr x%d, [x%d]" % (t, ip), " br x%d" % t]
         yield back + [" add sp, sp, #%d" % FRAME] + go
         yield back + [" ldr x%d, %s" % (t, x(7)), " mov sp, x%d" % t] + go
+
+
+# The registers that hold the program's own ones, which it may use in any combination: general and vector. As in FEX's Arm64Emitter.cpp.
+GUEST = {32: (tuple(range(4, 12)), tuple(range(16, 24)))}
+
+
+def relatives(keys, known, bits):
+    """The keys with every other register of the program in the place of each. FEX's own registers stay."""
+    out = set()
+    if bits not in GUEST:
+        return out
+    done = set()
+    for k in keys:
+        if k & 0x1c000000 == 0x14000000:  # jumps and the system
+            continue
+        for mask in range(15, -1, -1):
+            w = k
+            for f in range(4):
+                if mask >> f & 1:
+                    w = put(w, f, OURS[f])
+            if (w, mask) in known:
+                break
+        else:
+            continue
+        info, free = known[w, mask], []
+        for f in range(4):
+            if mask >> f & 1 and k >> FIELDS[f] & 31 in GUEST[bits][info >> 5 + 3 * f & 1]:
+                if info >> 6 + 3 * f & 3:
+                    break  # several registers in a row
+                free.append((f, GUEST[bits][info >> 5 + 3 * f & 1]))
+        else:
+            base = k
+            for f, _ in free:
+                base = put(base, f, 0)
+            if not free or (base, tuple(free)) in done:
+                continue
+            done.add((base, tuple(free)))
+            for regs in itertools.product(*(r for _, r in free)):
+                x = base
+                for (f, _), r in zip(free, regs):
+                    x = put(x, f, r)
+                out.add(x)
+    return out
