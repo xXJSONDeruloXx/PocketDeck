@@ -25,7 +25,9 @@ iPhone 15 Plus with iOS 27.3.1; no other device or version has been tried here y
    approved that code. From iOS 27 on the app does this itself, at every start:
    - Pair it with the iPhone once: Settings, Privacy & Security, Developer Mode, "Pair with DroidDeck".
    - Install [Clash Mi](https://apps.apple.com/app/clash-mi/id6744321968), a free VPN app, and connect it with the profile that DroidDeck gives it. iOS
-     accepts a debugger only from outside the iPhone, and this VPN leads from the iPhone to itself. It has to be on whenever Steam starts.
+     accepts a debugger only from outside the iPhone, and this VPN leads from the iPhone to itself. Start Steam turns it on.
+   - Without Wi-Fi, iOS refuses the unlock over mobile data. Start Steam then gives you a shortcut to add once, which switches mobile data off for about
+     20 seconds at each start. After the iPhone has restarted, the first start needs Wi-Fi.
 3. Tap Start Steam. The same screen has the options, such as starting Steam as soon as the app opens.
 
    On iOS 26, or if you prefer it, [StikDebug](https://github.com/StikDebug/StikDebug) unlocks the app instead; set it up as it explains. Start DroidDeck from
@@ -38,6 +40,9 @@ that starts with `DroidDeck-` from Settings > Privacy & Security > Analytics & I
 
 Windows games that are not from Steam: "Add a game" on the same screen copies a game's folder from the Files app, which also shows connected drives. The game
 is in your Steam library at the next start, and "Remove" deletes it again.
+
+When the iPhone runs out of space, press "Manage" under Storage before you start Steam. It shows what each game takes up, and deletes games, temporary files and
+old copies of Steam. Saves stay.
 
 Use a controller, or the on-screen one: tap the controller button in the corner to show or hide it, and hold it for its settings. Steam sees the
 on-screen one as a Steam Deck's controls and a real one as what it is, up to four together. A real controller is player 1 before the on-screen one.
@@ -64,6 +69,7 @@ iOS apps cannot start other programs, so Steam, Chromium, Wine and the game all 
 | Part | File |
 |---|---|
 | First start: downloads, unlocking | `app/Setup.m` |
+| What takes up space, and deleting it | `app/Storage.m` |
 | Unlocks the app: pairing, and the helper, a process of its own that connects to the iPhone's debug service; the script for StikDebug | `app/Unlock.m`, `unlock/`, `app/unlock.js` |
 | The signed program: has code approved, and makes iOS load libraries that are not signed for the phone | `app/shell.m` |
 | Downloads and updates Steam from Valve | `app/ValveUpdate.m` |
