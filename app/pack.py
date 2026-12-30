@@ -13,7 +13,7 @@ with open(os.path.join(app, "Info.plist"), "rb") as f:
 info["CFBundleShortVersionString"] = version
 info["CFBundleVersion"] = os.environ.get("BUILD_NUMBER", "1")
 files = [os.path.join(build, n) for n in ("DroidDeck", "app.dylib", "libMacShim.dylib")]
-files += [os.path.join(app, n) for n in sorted(os.listdir(app)) if n.endswith(".png") or n in ("angle.metal", "unlock.js", "windows-pack.json")]
+files += [os.path.join(app, n) for n in sorted(os.listdir(app)) if n.endswith(".png") or n in ("angle.metal", "unlock.js", "windows-pack.json", "DroidDeck Mobile Data.shortcut")]
 files += [os.path.join(app, "..", n) for n in ("LICENSE", "NOTICE.md")]
 steam = os.environ.get("LOCAL_SIGNED_STEAM")
 if steam and os.environ.get("CI"):
