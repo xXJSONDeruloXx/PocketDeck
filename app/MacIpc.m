@@ -511,6 +511,116 @@ EX void *Zmap(void *at, size_t size, int prot, int flags, int fd, off_t offset) 
     return p;
 }
 EX int Zystem(const char *c) { return c ? denied("system") : 0; }
+// iOS cuts the internet sockets of an app that it suspends, also those that lead from the app to itself, and one that listened never works again. It does
+// so when the phone is locked, and Steam and its pages, which talk through such sockets, would have lost each other for good. Unix sockets stay (xnu's
+// socreate_internal). So connections within the app are those, and both ends see the 127.0.0.1 and the ports that they asked for.
+static bool port_file(const char *kind, int port, struct sockaddr_un *to) {
+    const char *tmp = getenv("TMPDIR") ?: "/tmp";
+    *to = (struct sockaddr_un){.sun_len = sizeof *to, .sun_family = AF_UNIX};
+    return snprintf(to->sun_path, sizeof to->sun_path, "%s%s%s%d", tmp, tmp[strlen(tmp) - 1] == '/' ? "" : "/", kind, port) < (int)sizeof to->sun_path;
+}
+static int own_port(const struct sockaddr *a, socklen_t n) {  // of an address on 127.0.0.1, or -1
+    const struct sockaddr_in *in = (const struct sockaddr_in *)a;
+    return a && n >= sizeof *in && a->sa_family == AF_INET && in->sin_addr.s_addr == htonl(INADDR_LOOPBACK) ? ntohs(in->sin_port) : -1;
+}
+static int unix_socket(int like) {
+    static const int keep[] = {SO_NOSIGPIPE, SO_RCVTIMEO, SO_SNDTIMEO, SO_LINGER};
+    int kind = 0, flags = fcntl(like, F_GETFL), room = 256 << 10;
+    socklen_t n = sizeof kind;
+    if (flags < 0 || getsockopt(like, SOL_SOCKET, SO_TYPE, &kind, &n) || kind != SOCK_STREAM) return -1;
+    int s = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (s < 0) return s;
+    for (int i = 0; i < 4; i++) {
+        char value[32];
+        n = sizeof value;
+        if (!getsockopt(like, SOL_SOCKET, keep[i], value, &n)) setsockopt(s, SOL_SOCKET, keep[i], value, n);
+    }
+    setsockopt(s, SOL_SOCKET, SO_SNDBUF, &room, sizeof room);
+    setsockopt(s, SOL_SOCKET, SO_RCVBUF, &room, sizeof room);
+    fcntl(s, F_SETFL, flags);
+    return s;
+}
+static bool put_in_place(int s, int fd) {
+    int flags = fcntl(fd, F_GETFD);
+    bool done = dup2(s, fd) == fd;
+    if (done) fcntl(fd, F_SETFD, flags);
+    close(s);
+    return done;
+}
+static void as_internet(struct sockaddr_storage *is, socklen_t *n) {
+    const char *name = is->ss_family == AF_UNIX ? strrchr(((struct sockaddr_un *)is)->sun_path, '/') : NULL;
+    int port;
+    if (!name || (sscanf(name, "/port%d", &port) != 1 && sscanf(name, "/peer%d", &port) != 1)) return;
+    *is = (struct sockaddr_storage){0};
+    *(struct sockaddr_in *)is = (struct sockaddr_in){.sin_len = sizeof(struct sockaddr_in), .sin_family = AF_INET, .sin_port = htons(port), .sin_addr = {htonl(INADDR_LOOPBACK)}};
+    *n = sizeof(struct sockaddr_in);
+}
+// Whether a socket of this app has the port to listen on. One that was connected has its name too, but reads an end instead of an error.
+static bool taken(int port) {
+    for (int fd = 0; fd < getdtablesize() && fd < 4096; fd++) {
+        struct sockaddr_storage is = {0}, other;
+        socklen_t n = sizeof is, m = sizeof other;
+        if (getsockname(fd, (struct sockaddr *)&is, &n) || is.ss_family != AF_UNIX) continue;
+        as_internet(&is, &n);
+        if (own_port((struct sockaddr *)&is, n) == port && getpeername(fd, (struct sockaddr *)&other, &m) && recv(fd, &(char){0}, 1, MSG_PEEK | MSG_DONTWAIT) < 0) return true;
+    }
+    return false;
+}
+// fd is bound to this port already, so the port is free as far as iOS knows.
+static void listen_within(int fd, int port) {
+    struct sockaddr_un at;
+    int s = port_file("port", port, &at) ? unix_socket(fd) : -1;
+    if (s >= 0) unlink(at.sun_path);
+    bool ok = s >= 0 && !bind(s, (struct sockaddr *)&at, sizeof at);
+    if (ok) ok = put_in_place(s, fd);
+    else if (s >= 0) close(s);
+    if (probe_log) probe_log("port %d: %s", port, ok ? "within the app" : "an internet socket");
+}
+static bool connect_within(int fd, int port) {
+    static _Atomic unsigned count;
+    struct sockaddr_un from, to;
+    if (!port_file("port", port, &to) || access(to.sun_path, F_OK)) return false;
+    int s = unix_socket(fd);
+    if (s < 0) return false;
+    // The other end is told this port, and Steam asks who has it (Zopen).
+    bool named = false;
+    for (int i = 0; !named && i < 64 && port_file("peer", 49152 + count++ % 16384, &from); i++) named = !bind(s, (struct sockaddr *)&from, sizeof from);
+    int bad = named ? connect(s, (struct sockaddr *)&to, sizeof to) : -1;
+    // Unlike an internet socket, this one does not wait for room in the other's queue.
+    for (int i = 0; named && bad && errno == ECONNREFUSED && i < 100 && taken(port); i++) { usleep(5000); bad = connect(s, (struct sockaddr *)&to, sizeof to); }
+    if (named) unlink(from.sun_path);
+    if (bad) { close(s); return false; }
+    return put_in_place(s, fd);
+}
+static int answer_name(int r, struct sockaddr_storage *is, socklen_t size, struct sockaddr *a, socklen_t *n) {
+    if (r < 0 || !a || !n) return r;
+    as_internet(is, &size);
+    memcpy(a, is, MIN(*n, size));
+    *n = size;
+    return r;
+}
+EX int Zccept(int fd, struct sockaddr *a, socklen_t *n) {
+    struct sockaddr_storage is = {0}; socklen_t size = sizeof is;
+    return answer_name(accept(fd, (struct sockaddr *)&is, &size), &is, size, a, n);
+}
+EX int Zetsockname(int fd, struct sockaddr *a, socklen_t *n) {
+    struct sockaddr_storage is = {0}; socklen_t size = sizeof is;
+    return answer_name(getsockname(fd, (struct sockaddr *)&is, &size), &is, size, a, n);
+}
+EX int Zetpeername(int fd, struct sockaddr *a, socklen_t *n) {
+    struct sockaddr_storage is = {0}; socklen_t size = sizeof is;
+    return answer_name(getpeername(fd, (struct sockaddr *)&is, &size), &is, size, a, n);
+}
+EX int Zetsockopt(int fd, int level, int name, const void *value, socklen_t n) {
+    int r = setsockopt(fd, level, name, value, n);
+    if (!r || (level != IPPROTO_TCP && level != IPPROTO_IP)) return r;
+    int e = errno;
+    struct sockaddr_storage is = {0}; socklen_t size = sizeof is;
+    if (!getsockname(fd, (struct sockaddr *)&is, &size) && is.ss_family == AF_UNIX) return 0;
+    errno = e;
+    return r;
+}
+
 // Steam asks lsof who holds a local port before it trusts a connection. The answer comes from this process's own sockets:
 // itself, or nobody when any connection on the port has its other end outside the app.
 static int port_of(int fd, int (*name)(int, struct sockaddr *, socklen_t *)) {
@@ -522,8 +632,8 @@ static int port_of(int fd, int (*name)(int, struct sockaddr *, socklen_t *)) {
 static bool only_we_use(int port) {
     int own[1024], peer[1024], n = 0, found = 0;
     for (int fd = 0; fd < getdtablesize() && fd < 4096 && n < 1024; fd++) {
-        int p = port_of(fd, getpeername);
-        if (p) { own[n] = port_of(fd, getsockname); peer[n++] = p; }
+        int p = port_of(fd, Zetpeername);
+        if (p) { own[n] = port_of(fd, Zetsockname); peer[n++] = p; }
     }
     for (int i = 0; i < n; i++) {
         if (own[i] != port) continue;
@@ -756,12 +866,19 @@ EX int Zind(int fd, const struct sockaddr *a, socklen_t n) {
     struct sockaddr_un room;
     const struct sockaddr *b = shorter(a, &n, &room);
     if (b != a) unlink(room.sun_path);
+    int port = own_port(a, n);
+    Dl_info from;  // Chromium listens for a debugger, which is outside the app.
+    if (port >= 0 && dladdr(__builtin_return_address(0), &from) && from.dli_fname && (strstr(from.dli_fname, "Chromium") || strstr(from.dli_fname, "libcef"))) port = -1;
+    if (port > 0 && taken(port)) { errno = EADDRINUSE; return -1; }
     int r = bind(fd, b, n);
+    if (!r && port >= 0) listen_within(fd, port ?: port_of(fd, getsockname));
     if (b != a && probe_log) probe_log("socket %s: %s", room.sun_path, r ? strerror(errno) : "listening");
     return r;
 }
 EX int Zonnect(int fd, const struct sockaddr *a, socklen_t n) {
     struct sockaddr_un room;
+    int port = own_port(a, n);
+    if (port > 0 && connect_within(fd, port)) return 0;
     const struct sockaddr *b = shorter(a, &n, &room);
     return connect(fd, b, n);
 }
