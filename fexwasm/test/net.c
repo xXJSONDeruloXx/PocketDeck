@@ -116,7 +116,20 @@ static void sockets(void) {
     HANDLE h = IcmpCreateFile();
     char echo[256];
     DWORD n = h != INVALID_HANDLE_VALUE ? IcmpSendEcho(h, inet_addr("1.1.1.1"), "abcd", 4, NULL, echo, sizeof echo, 4000) : 0;
-    say(n > 0, "ping", "%lu answers, error %lu", n, n ? 0 : GetLastError());
+    ICMP_ECHO_REPLY *reply = (ICMP_ECHO_REPLY *)echo;
+    say(n == 1 && !reply->Status && reply->DataSize == 4 && !memcmp(reply->Data, "abcd", 4), "ping", "%lu answers, error %lu, %lu ms", n, n ? 0 : GetLastError(),
+        n ? reply->RoundTripTime : 0);
+    // One that is not waited for, then one that may only go to the next computer on the way
+    HANDLE answered = CreateEventA(NULL, FALSE, FALSE, NULL);
+    memset(echo, 0, sizeof echo);
+    n = IcmpSendEcho2(h, answered, NULL, NULL, inet_addr("1.1.1.1"), "efgh", 4, NULL, echo, sizeof echo, 4000);
+    e = GetLastError(), wait = WaitForSingleObject(answered, 6000);
+    say(!n && e == ERROR_IO_PENDING && !wait && !reply->Status && !memcmp(echo + sizeof *reply, "efgh", 4), "ping without waiting", "error %d, wait %lu, status %lu", e,
+        wait, reply->Status);
+    IP_OPTION_INFORMATION one = {.Ttl = 1};
+    n = IcmpSendEcho(h, inet_addr("1.1.1.1"), "abcd", 4, &one, echo, sizeof echo, 3000);
+    say(reply->Status == IP_TTL_EXPIRED_TRANSIT, "ping of one step", "%lu answers, status %lu", n, reply->Status);
+    IcmpCloseHandle(h), CloseHandle(answered);
 }
 
 static void https(void) {

@@ -2276,3 +2276,22 @@ _MTLCommandBuffer_blitCommandEncoder("""),
     ("  [(id<MTLCommandEncoder>)params->handle endEncoding];\n",
      "  [(id<MTLCommandEncoder>)params->handle endEncoding];\n  encoding(0);\n"),
 ])
+# Windows' ping asks a network driver of Wine's that is not here, so each one failed. iphlpapi now asks over a socket (ping.h). A raw one is for root only,
+# but iOS gives every app one for ICMP, whose answers have their IP header too, as a raw one's.
+swap("wine/dlls/iphlpapi/iphlpapi_main.c", [
+    ("static NTSTATUS icmp_send_echo( HANDLE handle,", "#include \"/ours/include/ping.h\"\n\nstatic NTSTATUS icmp_send_echo( HANDLE handle,"),
+    ("    if (handle == INVALID_HANDLE_VALUE || !reply) return STATUS_INVALID_PARAMETER;\n\n    opt_size",
+     "    if (handle == INVALID_HANDLE_VALUE || !reply) return STATUS_INVALID_PARAMETER;\n"
+     "    if (data->nsi_device == INVALID_HANDLE_VALUE)\n"
+     "        return ping( event, apc_routine, apc_ctxt, src_addr, dst_addr, request, request_size, opts, reply, reply_size, timeout );\n\n    opt_size"),
+    ("    if (data->nsi_device == INVALID_HANDLE_VALUE)\n    {\n        HeapFree( GetProcessHeap(), 0, data );\n        return INVALID_HANDLE_VALUE;\n    }\n",
+     "    if (data->nsi_device == INVALID_HANDLE_VALUE) return (HANDLE)data;\n"),
+    ("    CloseHandle( data->nsi_device );\n    HeapFree( GetProcessHeap(), 0, data );\n    return TRUE;",
+     "    if (data->nsi_device != INVALID_HANDLE_VALUE) CloseHandle( data->nsi_device );\n    HeapFree( GetProcessHeap(), 0, data );\n    return TRUE;"),
+])
+swap("wine/server/sock.c", [
+    ("    sockfd = socket( unix_family, unix_type, unix_protocol );\n#ifdef linux\n",
+     "    sockfd = socket( unix_family, unix_type, unix_protocol );\n#ifdef __APPLE__\n"
+     "    if (sockfd == -1 && errno == EPERM && unix_type == SOCK_RAW && unix_family == AF_INET && unix_protocol == IPPROTO_ICMP)\n"
+     "        sockfd = socket( unix_family, SOCK_DGRAM, unix_protocol );\n#endif\n#ifdef linux\n"),
+])
