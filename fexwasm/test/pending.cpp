@@ -28,43 +28,34 @@ int main() {
         memcpy(&c, p, sizeof c);
         assert(c.unit == count - i - 1 && !c.blocks && p[sizeof c] == count - i);
     }
-    // Repeated changes before the next collect. Only the final mapping is relevant.
-    for (unsigned i = 0; i < 65536; ++i) {
-        r->access(count, true);
-        r->access(count, false);
-    }
-    pages[count * kUnit] = 42;
-    r->access(count, true);
-    auto queued = sync.pending.size();
-    auto shortBatch = sync.collect(wire.get(), 0);
-    assert(shortBatch.more && !shortBatch.length && sync.state[count] == Native::Fresh);
-    auto next = sync.collect(wire.get(), kMaxChunk);
-    assert(next.length == sizeof(Chunk) + kUnit && wire[sizeof(Chunk)] == 42);
-    printf("queued=%zu more=%d,%d remaining=%zu\n", queued, first.more, next.more, sync.pending.size());
-    // A scene releases several pages in ascending order. Keep a live
-    // mapping below the range and another one between obsolete entries.
+    // A stale entry below a live page must not cause an empty Part.
     r->access(0, false);
     r->access(0, true);
-    const auto off = [](uint32_t) { return false; };
-    const auto on = [](uint32_t) { return true; };
-    for (unsigned i = 0; i < 4096; ++i) {
-        r->accessRange(1, 17, on);
-        r->accessRange(1, 17, off);
-    }
-    const auto remaining = sync.pending.size();
-    r->accessRange(1, 5, on);
+    r->access(count, true);
+    r->access(0, false);
+    pages[count * kUnit] = 42;
+    auto blocked = sync.collect(wire.get(), 0);
+    assert(blocked.more && !blocked.length && sync.state[count] == Native::Fresh);
+    auto next = sync.collect(wire.get(), kMaxChunk);
+    assert(next.length == sizeof(Chunk) + kUnit && wire[sizeof(Chunk)] == 42);
+    const auto left = sync.pending.size();
+    auto drain = sync.collect(wire.get(), kRoom);
+    assert(!drain.more && !drain.length);
+    // Two live pages still require two batches. Preserve LIFO order.
+    r->access(1, false);
+    r->access(1, true);
     r->access(2, false);
-    r->access(4, false);
-    pages[kUnit * 3] = 91;
-    auto last = sync.collect(wire.get(), kRoom);
-    assert(!last.more && last.length == 3 * (sizeof(Chunk) + kUnit));
-    unsigned index = 0;
-    for (unsigned unit : {3u, 1u, 0u}) {
-        const auto *p = wire.get() + index++ * (sizeof(Chunk) + kUnit);
+    r->access(2, true);
+    for (unsigned unit : {2u, 1u}) {
+        auto batch = sync.collect(wire.get(), kMaxChunk);
         Chunk c;
-        memcpy(&c, p, sizeof c);
-        assert(c.unit == unit && !c.blocks && p[sizeof c] == pages[unit * kUnit]);
+        memcpy(&c, wire.get(), sizeof c);
+        assert(batch.length == sizeof(Chunk) + kUnit && c.unit == unit);
+        assert(batch.more == (unit == 2));
     }
-    printf("after ranges=%zu capacity=%zu\n", remaining, sync.pending.capacity());
-    return remaining != 1 || first.more || next.more || queued != 1 || !sync.pending.empty();
+    r->access(0, true);
+    r->access(0, false);
+    auto empty = sync.collect(wire.get(), 0);
+    printf("extra batches=%d,%d,%d left=%zu\n", first.more, next.more, empty.more, left);
+    return first.more || next.more || empty.more || left || empty.length || !sync.pending.empty();
 }

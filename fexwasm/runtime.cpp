@@ -54,10 +54,10 @@ uint32_t Native::fresh(uint8_t *out, uint32_t room, bool &more) {
     lastTouched = all.work.touched;
     while (!pending.empty()) {
         const uint32_t unit = pending.back();
-        // A stale mapping needs no wire space or acknowledgement.
-        if (state[unit] != Fresh) { pending.pop_back(); continue; }
-        if (length + kMaxChunk > room) { more = true; break; }
+        // Only a live mapping needs room in the next batch.
+        if (length + kMaxChunk > room && state[unit] == Fresh) { more = true; break; }
         pending.pop_back();
+        if (state[unit] != Fresh) continue;
         if (uint32_t s = all.slotOf[unit]) all.release(s - 1);
         if (!pinned(unit)) watch(unit); // first, so that a write during the copy is noticed
         else if (!all.touchLocked(unit)) continue;
@@ -97,12 +97,7 @@ void Runtime::accessLocked(uint32_t unit, bool readable) {
     const Unit kind = readable ? sync.hooks.kind(unit) : Unit::Private;
     if (kind == Unit::Private) {
         if (uint32_t s = sync.slotOf[unit]) sync.release(s - 1);
-        const bool queued = state == Native::Fresh;
         state = Native::Unknown;
-        // An entire range can disappear before the next scan. Pop only
-        // obsolete entries, keeping the order of all remaining mappings.
-        if (queued) while (!sync.pending.empty() && sync.state[sync.pending.back()] != Native::Fresh)
-            sync.pending.pop_back();
     } else if (state == Native::Unknown) {
         state = Native::Fresh;
         sync.pins[unit] = kind == Unit::Pinned;
