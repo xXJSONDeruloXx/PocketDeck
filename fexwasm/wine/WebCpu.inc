@@ -121,6 +121,9 @@ static bool Engine(void*, uint64_t Address) {
 
 // At the end of BTCpuProcessInit
 static void ProcessInit() {
+  if (pieces::active()) {
+    return;
+  }
   const char* On = getenv("FEXWASM");
   if (!On || *On != '1') {
     return;

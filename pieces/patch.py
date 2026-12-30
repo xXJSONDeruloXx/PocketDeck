@@ -1,9 +1,10 @@
-"""Makes FEX run its code with the ready-made pieces: patch.py <FEX source>. Changes nothing until pieces::start is called with a library, but FEX uses two registers less."""
+"""Makes FEX run its code with the ready-made pieces: patch.py <FEX source> [untouched FEX source]. Changes nothing until pieces::start is called with a library, but FEX uses two registers less."""
 import pathlib
 import shutil
 import sys
 
 root = pathlib.Path(sys.argv[1])
+from_ = pathlib.Path(sys.argv[-1])
 here = pathlib.Path(__file__).parent
 core = "FEXCore/Source/Interface/Core/"
 INCLUDE = '#include "Interface/Core/Pieces/pieces.h"\n'
@@ -11,7 +12,7 @@ INCLUDE = '#include "Interface/Core/Pieces/pieces.h"\n'
 
 def edit(name, pairs, include=False):
     path = root / name
-    text = path.read_text()
+    text = (from_ / name).read_text()
     if "PIECES" in text or "pieces::" in text:
         return
     for a, b, n in pairs:
@@ -21,7 +22,8 @@ def edit(name, pairs, include=False):
     if include:
         at = text.index("#include")
         text = text[:at] + INCLUDE + text[at:]
-    path.write_text(text)
+    if text != path.read_text():  # what did not change is not built again
+        path.write_text(text)
 
 
 out = root / core / "Pieces"
@@ -91,7 +93,7 @@ edit(core + "Dispatcher/Dispatcher.h", [
     ("    CallbackPtr(Frame, RIP);\n", "    pieces::active() ? pieces::enter(reinterpret_cast<uint64_t>(CallbackPtr), reinterpret_cast<uint64_t>(Frame), RIP) : CallbackPtr(Frame, RIP);\n", 1),
 ], True)
 path = root / core / "JIT/JIT.cpp"
-text = path.read_text()
+text = (from_ / core / "JIT/JIT.cpp").read_text()
 if "pieces::" not in text:
     for what, n in (("CallerAddress", 2), ("JumpThunkStartAddress", 2)):
         a = "#ifdef __APPLE__\n  __builtin___clear_cache(reinterpret_cast<char*>(FEXCore::DualMap::WriteAddr(reinterpret_cast<uint8_t*>(%s))),\n" % what
@@ -107,7 +109,9 @@ if "pieces::" not in text:
         raise SystemExit("JIT.cpp: the end of CompileCode")
     text = text.replace(a, "  pieces::changed(CodeBegin, CodeOnlySize);\n" + a)
     at = text.index("#include")
-    path.write_text(text[:at] + INCLUDE + text[at:])
+    text = text[:at] + INCLUDE + text[at:]
+    if text != path.read_text():
+        path.write_text(text)
 edit("FEXCore/Source/Utils/ArchHelpers/Arm64.cpp", [
     ("static void ClearICache(void* Begin, std::size_t Length) {\n", "static void ClearICache(void* Begin, std::size_t Length) {\n  pieces::changed(Begin, Length);\n", 1),
 ], True)

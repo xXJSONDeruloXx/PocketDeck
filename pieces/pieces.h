@@ -11,15 +11,19 @@ struct State {
 };
 bool start(bool is64);                       // before FEX allocates anything
 bool active();
+extern void (*say)(const char *line); // set before start: gets the words that have no piece, and why the program ends
+extern bool dump;                     // say gets FEX's code instead of the words without a piece
 void *allocate(size_t size);                 // memory for code, zeroed; nullptr when there is none left
 void release(void *at, size_t size);
 void changed(const void *at, size_t size);   // code there is new
 bool contains(uint64_t at);                  // whether it is FEX's code
 void enter(uint64_t code, uint64_t x0, uint64_t x1);
-// After a fault: x are the registers x0 to x30. True when pc was in a piece: it is now the address of the instruction in FEX's code.
-bool toCode(uint64_t &pc, const uint64_t *x);
-// Before going on at an address in FEX's code.
-void toPiece(uint64_t &pc, uint64_t *x);
+// Where a fault left a thread: x0 to x30, sp, pc, the flags and the vector registers
+struct Machine { uint64_t *x, *sp, *pc; uint32_t *flags; void *v; };
+// True when that was in a piece: it is now at the instruction in FEX's code.
+bool toCode(const Machine &m);
+// Before it goes on at an address in FEX's code.
+void toPiece(const Machine &m);
 struct Counts { uint64_t code, other, sequences; };
 Counts counts();
 }

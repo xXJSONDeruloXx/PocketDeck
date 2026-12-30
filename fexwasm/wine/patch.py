@@ -391,7 +391,15 @@ forget = "  WebCpu::Forget(Address, Size);\n"
 change(W + "Module.cpp", [
     ("    FEXCore::DualMap::WriteOffset = static_cast<int64_t>(rw - rx);\n",
      "    FEXCore::DualMap::WriteOffset = static_cast<int64_t>(rw - rx);\n    FEXCore::Allocator::ios_fex_plain = rw == rx;\n"),
-    ("void BTCpuProcessInit() {\n", '#include "fexwasm/wine/WebCpu.inc"\n\nvoid BTCpuProcessInit() {\n'),
+    ("void BTCpuProcessInit() {\n", '#include "Interface/Core/Pieces/pieces.h"\n#include "fexwasm/wine/WebCpu.inc"\n\nvoid BTCpuProcessInit() {\n'),
+    ("  CTX->InitCore();\n  Context::HandlerConfig.emplace(*CTX);\n",
+     '  if (const char* On = getenv("FEXPIECES"); On && (*On == \'1\' || *On == \'2\')) {\n    pieces::dump = *On == \'2\';\n    pieces::say = [](const char* Line) { IosRawReport("E [fexwasm] {}", Line); };\n'
+     '    if (!pieces::start(false)) {\n      IOS_WOW64_REPORT_AND_DIE("[fexwasm] the pieces have no memory");\n    }\n'
+     '    IosRawReport("E [fexwasm] guest code runs from pieces");\n  }\n  CTX->InitCore();\n  Context::HandlerConfig.emplace(*CTX);\n'),
+    ("  if (BTCpuResetToConsistentStateImpl(Ptrs)) {\n",
+     "  auto* const Host = Ptrs->ContextRecord;\n  const pieces::Machine Machine {reinterpret_cast<uint64_t*>(Host->X), reinterpret_cast<uint64_t*>(&Host->Sp), reinterpret_cast<uint64_t*>(&Host->Pc),\n                                 reinterpret_cast<uint32_t*>(&Host->Cpsr), Host->V};\n  if (pieces::active()) {\n    const uint64_t Pc = Host->Pc;\n    const bool Ours = pieces::toCode(Machine);\n    if (static std::atomic<uint64_t> Faults; pieces::say) {\n      if (const uint64_t N = ++Faults; N <= 8 || !(N & (N - 1))) {\n        IosRawReport(\"E [fexwasm] fault {}: code {:#x} at {:#x}, for FEX {:#x}, ours {}, word {:#x}\", N, static_cast<uint32_t>(Ptrs->ExceptionRecord->ExceptionCode), Pc, Host->Pc, Ours,\n                     pieces::contains(Host->Pc) ? *reinterpret_cast<const uint32_t*>(Host->Pc) : 0);\n      }\n    }\n  }\n"
+     "  if (BTCpuResetToConsistentStateImpl(Ptrs)) {\n    if (pieces::active()) {\n      pieces::toPiece(Machine);\n"
+     "    }\n"),
     ("  TLS.CachedCallRetSp() = TLS.ThreadState()->CurrentFrame->State.callret_sp;\n\n  Context::ScopedJITContextLock Lk {TLS};\n",
      "  TLS.CachedCallRetSp() = TLS.ThreadState()->CurrentFrame->State.callret_sp;\n\n  if (WebCpu::Active()) {\n    Context::LockJITContext(TLS);\n"
      "    WebCpu::Simulate(TLS, GetFrontendThreadData(TLS.ThreadState())->Web);\n  }\n  Context::ScopedJITContextLock Lk {TLS};\n"),

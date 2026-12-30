@@ -1,14 +1,19 @@
 """Ready-made pieces of ARM64 code, for running FEX's output where no new code may be made.
 
-gen.py <out.S> <most sequences> <32|64>=<file with code words, 0 between runs> ...
+gen.py <out.S> <most sequences> [--ios] <32|64>=<file with code words, 0 between runs> ...
+--ios: nothing with x18, which iOS does not keep. Needs capstone.
+Other words run too, only slower: see kinds.py.
 
 FEX's code stays data. Each of its instructions has a cell: the piece that does it, and a number the piece may need. A piece is the
 instruction itself and a jump to the piece of the next cell, so FEX's registers and flags are the real ones. Only two are taken from FEX: the
 position (a cell's address) and a scratch register. See pieces.cpp.
 """
 import collections
+import re
 import struct
 import sys
+
+import kinds
 
 REGISTERS = {32: (29, 17), 64: (23, 24)}  # position, scratch; also in pieces.cpp and FEX's Arm64Emitter.cpp
 LONGEST = 6
@@ -87,6 +92,15 @@ def body(k, at, ip, t):
     return [" .long 0x%x" % k]
 
 
+IOS = "--ios" in sys.argv
+
+
+def usable(k):
+    """Whether it is an instruction, and one for iOS"""
+    i = next(A64.disasm_lite(struct.pack("<I", k), 0), None)
+    return i is not None and not re.search(r"\b[xw]18\b", i[3])
+
+
 LOOSE = set()  # the keys that stand for words with another number
 
 
@@ -133,7 +147,7 @@ def control(k, at, ip, t):
 def common(bits):
     """Jumps, and what every program has: all of them are here, so that only plain instructions can be missing."""
     ip, t = REGISTERS[bits]
-    regs = [r for r in range(32) if r not in (ip, t)]
+    regs = [r for r in range(32) if r not in (ip, t) and not (IOS and r == 18)]
     yield 0x14000000
     yield 0x94000000
     for c in range(16):
@@ -144,6 +158,8 @@ def common(bits):
         for bit in range(64):
             for op in (0x36000000, 0x37000000):
                 yield op | bit >> 5 << 31 | (bit & 31) << 19 | r
+        for k in (0xd53b4200, 0xd51b4200, 0xd53b4400, 0xd51b4400, 0xd53b4420, 0xd51b4420, 0xd53bd040, 0xd53bd060):  # nzcv, fpcr, fpsr, the thread's own
+            yield k | r
         if r != 31:
             yield 0x10000000 | r
             for k in (0xd61f0000, 0xd63f0000, 0xd65f0000):
@@ -154,9 +170,9 @@ def main():
     most = int(sys.argv[2])
     out = ["#ifdef __APPLE__", "#define SYM(x) _##x@PAGE", "#define OFF(x) _##x@PAGEOFF", "#define NAME(x) _##x", "#define DATA .section __TEXT,__const", "#else",
            "#define SYM(x) x", "#define OFF(x) :lo12:x", "#define NAME(x) x", "#ifdef _WIN32", "#define DATA .section .rdata", "#else", "#define DATA .section .rodata", "#endif", "#endif",
-           "#define ARENA_BITS 29", ".text"]
+           "#define ARENA_BITS 28", ".text"]
     tables = []
-    for arg in sys.argv[3:]:
+    for arg in sys.argv[4 if IOS else 3:]:
         bits, files = arg.split("=")
         bits = int(bits)
         ip, t = REGISTERS[bits]
@@ -165,6 +181,9 @@ def main():
             raw = open(f, "rb").read()
             words += struct.unpack("<%dI" % (len(raw) // 4), raw) + (0,)
         keys = [key(w) if w else 0 for w in words]
+        if IOS:
+            bad = {k for k in set(keys) if k and not usable(k)}
+            keys = [0 if k in bad else k for k in keys]
         # A load without an offset stays as it is unless others with the same key have one.
         LOOSE.clear()
         for w, k in zip(words, keys):
@@ -222,30 +241,56 @@ def main():
         for s in every:
             sequence[s] = len(ids) + len(sequence) + 1
             piece(sequence[s], s)
+        pieces = size
         # The piece for everything else, the way in, the way back to a cell, and the way in after a fault
-        save = [" sub sp, sp, #0x330"] + [" stp x%d, x%d, [sp, #%d]" % (r, r + 1, 8 * r) for r in range(0, 30, 2)] + [" str x30, [sp, #240]"]
-        save += [" add x0, sp, #0x330", " str x0, [sp, #248]", " mrs x0, nzcv", " str x0, [sp, #256]"] + [" stp q%d, q%d, [sp, #%d]" % (r, r + 1, 272 + 16 * r) for r in range(0, 32, 2)]
+        save = [" sub sp, sp, #0xb30"] + [" stp x%d, x%d, [sp, #%d]" % (r, r + 1, 8 * r) for r in range(0, 30, 2)] + [" str x30, [sp, #240]"]
+        save += [" add x0, sp, #0xb30", " str x0, [sp, #248]", " mrs x0, nzcv", " str x0, [sp, #256]"] + [" stp q%d, q%d, [sp, #%d]" % (r, r + 1, 272 + 16 * r) for r in range(0, 32, 2)]
         load = [" ldr x0, [sp, #256]", " msr nzcv, x0"] + [" ldp q%d, q%d, [sp, #%d]" % (r, r + 1, 272 + 16 * r) for r in range(0, 32, 2)]
-        load += [" ldp x%d, x%d, [sp, #%d]" % (r, r + 1, 8 * r) for r in range(0, 30, 2)] + [" ldr x30, [sp, #240]", " add sp, sp, #0x330"]
+        load += [" ldp x%d, x%d, [sp, #%d]" % (r, r + 1, 8 * r) for r in range(0, 30, 2)] + [" ldr x30, [sp, #240]", " ldr x%d, [sp, #248]" % t, " mov sp, x%d" % t]
         out += [".p2align 4", ".globl NAME(%sother)" % p, "NAME(%sother):" % p] + save + [" mov x0, sp", " mov x1, x%d" % ip, " bl NAME(pieces_other)"] + load + [" ldr x%d, [x%d, #16]!" % (t, ip), " br x%d" % t]
         out += [".globl NAME(%sresume)" % p, "NAME(%sresume):" % p, " ldr x%d, [x%d]" % (t, ip), " br x%d" % t]
         # enter(x0, x1, cell): FEX's code saves everything but these itself
         out += [".globl NAME(%senter)" % p, "NAME(%senter):" % p, " stp x29, x30, [sp, #-32]!", " stp x23, x24, [sp, #16]", " mov x%d, x2" % ip, " adr x30, 1f", " ldr x%d, [x%d]" % (t, ip), " br x%d" % t,
                 "1: ldp x23, x24, [sp, #16]", " ldp x29, x30, [sp], #32", " ret"]
         out += [".globl NAME(%send)" % p, "NAME(%send):" % p]
-        lines = [".p2align 3", ".globl NAME(%stable)" % p, "NAME(%stable):" % p, " .long %d, %d, %d, %d" % (len(ids), len(sequence), len(marks), (size + 15) // 16 * 16)]
+        # Each kind of instruction once, see kinds.py
+        out += [".p2align 4", ".globl NAME(%skinds)" % p, "NAME(%skinds):" % p]
+        size, table = 0, []
+        known, kept = kinds.kinds(sorted(set(keys) - {0}), key), set(LOOSE)
+        for (k, mask), sp in known.items():
+            LOOSE.add(k)
+            code = body(k, 0, kinds.CELL, kinds.SCRATCH)
+            if code is None:
+                continue
+            table.append(" .long 0x%x, %d, %d, %d" % (k, mask, size, 1 | sp << 1))
+            add(code + [" ret"])
+        LOOSE.clear()
+        LOOSE.update(kept)
+        out += [".globl NAME(%skindsend)" % p, "NAME(%skindsend):" % p]
+        lines = [".p2align 3", ".globl NAME(%stable)" % p, "NAME(%stable):" % p, " .long %d, %d, %d, %d, %d, %d" % (len(ids), len(sequence), len(marks), (pieces + 15) // 16 * 16, len(table), size)]
         for k, i in ids.items():
             lines.append(" .long 0x%x, %d, %d, %d" % (k, starts[i], i, k in LOOSE or not (k & 0x3b000000 == 0x39000000 or k & 0x3f200c00 == 0x19000000 or k & 0x3b800000 == 0x29000000)))
         for s, i in sequence.items():
             before = ids[s[0]] if len(s) == 2 else sequence[s[:-1]]
             lines.append(" .long %d, %d, %d, %d" % (before, ids[s[-1]], starts[i], i))
-        lines += [" .long %d" % m for m in marks]
+        lines += table + [" .long %d" % m for m in marks]
         tables += lines
-        print("%d-bit: %d pieces, %d sequences, %d words of code read" % (bits, len(ids), len(sequence), len(words)))
+        print("%d-bit: %d pieces, %d sequences, %d kinds, %d words of code read" % (bits, len(ids), len(sequence), len(table), len(words)))
+    # pieces_run(block, kind): see run() in pieces.cpp for the block
+    x = [(8, 9, 0), (12, 13, 16), (16, 17, 32)]
+    q = [(r, r + 1, 80 + 16 * (r - 8)) for r in range(8, 20, 2)]
+    out += ["#ifndef PIECES_RUN", "#define PIECES_RUN", ".p2align 4", ".globl NAME(pieces_run)", "NAME(pieces_run):", " stp x29, x30, [sp, #-112]!", " stp x19, x20, [sp, #16]", " stp x21, x22, [sp, #32]"]
+    out += [" stp d%d, d%d, [sp, #%d]" % (r, r + 1, 48 + 8 * (r - 8)) for r in range(8, 16, 2)] + [" mov x19, x0", " ldr x2, [x19, #72]", " msr nzcv, x2"]
+    out += [" ldp q%d, q%d, [x19, #%d]" % r for r in q] + [" ldr q20, [x19, #272]"] + [" ldp x%d, x%d, [x19, #%d]" % r for r in x] + [" ldr x20, [x19, #48]", " add x21, x19, #56", " blr x1"]
+    out += [" stp q%d, q%d, [x19, #%d]" % r for r in q] + [" str q20, [x19, #272]"] + [" stp x%d, x%d, [x19, #%d]" % r for r in x] + [" str x20, [x19, #48]", " mrs x2, nzcv", " str x2, [x19, #72]"]
+    out += [" ldp d%d, d%d, [sp, #%d]" % (r, r + 1, 48 + 8 * (r - 8)) for r in range(8, 16, 2)] + [" ldp x21, x22, [sp, #32]", " ldp x19, x20, [sp, #16]", " ldp x29, x30, [sp], #112", " ret", "#endif"]
     out += ["DATA"] + tables
     if True:
         out += ["#if defined(__linux__) && defined(__ELF__)", ".section .note.GNU-stack,\"\",%progbits", "#endif"]
     open(sys.argv[1], "w", newline="\n").write("\n".join(out) + "\n")
 
 
+if IOS:
+    import capstone
+    A64 = capstone.Cs(capstone.CS_ARCH_ARM64, capstone.CS_MODE_ARM)
 main()
