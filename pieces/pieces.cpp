@@ -39,14 +39,13 @@ static void (*in)(uint64_t, uint64_t, void *);
 static unsigned position; // the register with it
 static std::atomic<uint64_t> chainsMade, wordsSeen, wordsJoined;
 
-// From two numbers to a piece. Never changes once built.
+// From two numbers to a piece: hashed() in gen.py made it.
 struct Map {
     struct Entry { uint32_t a, b, offset, id; };
-    std::vector<Entry> all;
-    uint32_t mask = 0;
+    const Entry *all;
+    uint32_t mask;
     static uint32_t hash(uint32_t a, uint32_t b) { const uint64_t h = (uint64_t(a) << 32 | b) * 0x9E3779B97F4A7C15ull; return uint32_t(h >> 32); }
-    void size(size_t n) { size_t s = 16; while (s < n * 2) s *= 2; all.assign(s, {}); mask = uint32_t(s - 1); }
-    void add(const Entry &e) { uint32_t i = hash(e.a, e.b) & mask; while (all[i].id) i = (i + 1) & mask; all[i] = e; }
+    const uint32_t *take(const uint32_t *at, uint32_t slots) { all = reinterpret_cast<const Entry *>(at); mask = slots - 1; return at + slots * 4; }
     const Entry *find(uint32_t a, uint32_t b) const {
         for (uint32_t i = hash(a, b) & mask; all[i].id; i = (i + 1) & mask) if (all[i].a == a && all[i].b == b) return &all[i];
         return nullptr;
@@ -144,13 +143,7 @@ bool start(bool is64) {
 #endif
     position = is64 ? 23 : 29;
     if (static_cast<const uint8_t *>(other) - first != t[3] || kindsEnd - kindsAt != t[5]) return false; // gen.py counted wrong
-    const uint32_t *row = t + 8;
-    singles.size(t[0]);
-    for (uint32_t i = 0; i < t[0]; i++, row += 4) singles.add({row[0], 0, row[1] | (row[3] ? 0 : kPlain), row[2]});
-    sequences.size(t[1]);
-    for (uint32_t i = 0; i < t[1]; i++, row += 4) sequences.add({row[0], row[1], row[2], row[3]});
-    kinds.size(t[4]);
-    for (uint32_t i = 0; i < t[4]; i++, row += 4) kinds.add({row[0], row[1], row[2], row[3]});
+    const uint32_t *row = kinds.take(sequences.take(singles.take(t + 8, t[0]), t[1]), t[4]);
     helpers = row, combinations = helpers + t[6], marks = combinations + t[7];
     combinationCount = t[7];
     markCount = t[2];
