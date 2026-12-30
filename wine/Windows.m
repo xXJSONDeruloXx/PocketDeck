@@ -255,6 +255,10 @@ __attribute__((visibility("default"))) bool windows_start(const char *files, con
     setenv("MADEIRA_LEAN_DIAG", "1", 0);  // walks through all memory every ten minutes, not every one
     setenv("DXMT_SMALL_RINGS", "1", 0);  // blocks of 4 MB, not 32, for what is on its way to the graphics chip
     setenv("DXMT_CENSUS_THROTTLE", "1", 0);  // DXMT's report on its memory every 10 seconds, not several times a second between frames
+    // Before the server starts, which reads these once: a game made with Unity waits on and wakes its threads 13,000 times a second, each time through the server
+    setenv("MADEIRA_FASTSYNC", "1", 0);
+    setenv("MADEIRA_FASTSYNC_SEM", "1", 0);
+    setenv("MADEIRA_SRV_DIRECT", "2", 0);  // and what still needs the server runs on the thread that asks
     swap_file();
     if (arguments && *arguments) setenv("MADEIRA_ARGS", arguments, 1); else unsetenv("MADEIRA_ARGS");
     if (start_in && *start_in) setenv("MADEIRA_WORKDIR", start_in, 1); else unsetenv("MADEIRA_WORKDIR");
