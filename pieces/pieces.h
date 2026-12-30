@@ -13,6 +13,7 @@ void release(void *at, size_t size);
 void changed(const void *at, size_t size);   // code there is new
 bool contains(uint64_t at);                  // whether it is FEX's code
 void enter(uint64_t code, uint64_t x0, uint64_t x1);
+uint64_t cell(uint64_t code);                // for one's own jump there: position = cell, then to the address in it
 // Where a fault left a thread: x0 to x30, sp, pc, the flags and the vector registers
 struct Machine { uint64_t *x, *sp, *pc; uint32_t *flags; void *v; };
 // True when that was in a piece: it is now at the instruction in FEX's code.

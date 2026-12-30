@@ -411,7 +411,12 @@ change(W + "Module.cpp", [
      "void BTCpuNotifyMemoryFree(void* Address, SIZE_T Size, ULONG FreeType, BOOL After, ULONG Status) {\n" + forget),
     ("void BTCpuNotifyUnmapViewOfSection(void* Address, BOOL After, ULONG Status) {\n",
      "void BTCpuNotifyUnmapViewOfSection(void* Address, BOOL After, ULONG Status) {\n  WebCpu::Forget(Address, 0);\n"),
-    ("  uint32_t IosSyscallDepth {};\n};\n", "  uint32_t IosSyscallDepth {};\n  struct WebCpuThread* Web {};\n};\n"),
+    # A thread that was moved to other code while it waited: an odd address is that of a cell
+    ("struct IosSyscallResume {\n", '#include "Interface/Core/Pieces/pieces.h"\nstruct IosSyscallResume {\n'),
+    ("    return {DispatcherSP, ResumeAt};\n", "    return {DispatcherSP, pieces::active() ? pieces::cell(ResumeAt) + 1 : ResumeAt};\n"),
+    ('      "mov x16, x1;"\n      "mov x1, #0;"\n      "br x16;"\n',
+     '      "mov x16, x1;"\n      "mov x1, #0;"\n      "tbnz x16, #0, 2f;"\n      "br x16;"\n      "2:;"\n      "sub x29, x16, #1;"\n      "ldr x17, [x29];"\n      "br x17;"\n'),
+    ("  uint32_t IosSyscallDepth {};\n};\n","  uint32_t IosSyscallDepth {};\n  struct WebCpuThread* Web {};\n};\n"),
     ("    std::this_thread::sleep_for(std::chrono::seconds(StartupSleep()));\n  }\n}\n",
      "    std::this_thread::sleep_for(std::chrono::seconds(StartupSleep()));\n  }\n  WebCpu::ProcessInit();\n}\n"),
     ("  delete GetFrontendThreadData(ThreadState);\n", "  WebCpu::ThreadTerm(GetFrontendThreadData(ThreadState)->Web);\n  delete GetFrontendThreadData(ThreadState);\n"),

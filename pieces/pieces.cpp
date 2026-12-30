@@ -261,6 +261,7 @@ void changed(const void *at, size_t size) {
 }
 
 void enter(uint64_t code, uint64_t x0, uint64_t x1) { in(x0, x1, cellOf(code)); }
+uint64_t cell(uint64_t code) { return uint64_t(cellOf(code)); }
 
 static constexpr unsigned kField[] = {0, 5, 16, 10}, kOurs[] = {8, 12, 4, 20};
 static const Map::Entry *kindOf(uint32_t k, unsigned &mask) {
