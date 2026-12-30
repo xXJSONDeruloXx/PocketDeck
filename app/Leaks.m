@@ -66,6 +66,18 @@ static void tell(uint32_t from, uint32_t to) {  // what was allocated in this sp
 // each what it was in: FEX's code by its address, with the words there, a chain for a word without a piece (see pieces.cpp), or native code.
 typedef struct { uint64_t magic, arena, shift, first, other, kinds, kindsEnd, backs, position, chains; } Pieces;
 static bool peek(uint64_t at, void *to, size_t n) { vm_size_t got; return !vm_read_overwrite(mach_task_self(), at, n, (vm_address_t)to, &got) && got == n; }
+static NSString *waiting(thread_t thread) { // where a thread that does not run stands, and who called that
+    arm_thread_state64_t a; mach_msg_type_number_t an = ARM_THREAD_STATE64_COUNT;
+    if (thread_get_state(thread, ARM_THREAD_STATE64, (thread_state_t)&a, &an)) return @"waits";
+    NSMutableString *said = [NSMutableString stringWithString:@"waits"];
+    uint64_t pc = a.__pc & 0xFFFFFFFFFF, frame[2] = {a.__fp, a.__lr};
+    for (int i = 0; i < 9 && pc > 0x100000000; i++) {
+        char w[300]; where(w, sizeof w, (void *)pc); [said appendFormat:@" %.90s", w];
+        if (i) { if (!peek(frame[0], frame, 16)) break; }
+        pc = frame[1] & 0xFFFFFFFFFF;
+    }
+    return said;
+}
 void sample_threads(void) {
     enum { MOST = 6, SAMPLES = 8000, PROCESSES = 8 };
     Pieces with[PROCESSES]; int processes = 0;
@@ -94,7 +106,7 @@ void sample_threads(void) {
         for (int k = 0; k < count; k++) @autoreleasepool {
             arm_thread_state64_t a; mach_msg_type_number_t an = ARM_THREAD_STATE64_COUNT;
             thread_basic_info_data_t b; mach_msg_type_number_t bn = THREAD_BASIC_INFO_COUNT;
-            if (thread_info(busy[k], THREAD_BASIC_INFO, (thread_info_t)&b, &bn) || b.run_state != TH_STATE_RUNNING) { [seen[k] addObject:@"waits"]; continue; }
+            if (thread_info(busy[k], THREAD_BASIC_INFO, (thread_info_t)&b, &bn) || b.run_state != TH_STATE_RUNNING) { [seen[k] addObject:waiting(busy[k])]; continue; }
             if (thread_get_state(busy[k], ARM_THREAD_STATE64, (thread_state_t)&a, &an)) continue;
             uint64_t pc = a.__pc & 0xFFFFFFFFFF, lr = a.__lr & 0xFFFFFFFFFF;
             NSString *what = nil;
