@@ -2247,6 +2247,35 @@ swap("FEX/Source/Windows/ARM64EC/Module.cpp", [
     ("    return InvalidationTracker->IsHotSMCPage(Address);\n",
      "    return InvalidationTracker->IsHotSMCPage(Address) || InvalidationTracker->IsAliasedCode(Address);\n"),
 ])
+
+# iOS protects memory by 16 KB. A page of 4 KB that becomes writable takes the other three along, and the trap for writes to translated code on them is
+# gone: .NET added a page of code, and the stub it changed next ran on as it was (Stardew Valley without the unlock). The next translation sets the trap again.
+swap("FEX/Source/Windows/Common/InvalidationTracker.cpp", [
+    ("""    InvalidateIntervalInternal(AlignedBase, AlignedSize);
+  }
+}
+
+void InvalidationTracker::HandleProcessExecuteFlagsChange(""",
+     """    InvalidateIntervalInternal(AlignedBase, AlignedSize);
+  }
+  if (ProtIsWritable(Prot)) {
+    const uint64_t AlignedEnd = AlignedBase + AlignedSize;
+    const uint64_t Beside[2][2] = {{AlignedBase & MADEIRA_TRAP_PAGE_MASK, AlignedBase},
+                                   {AlignedEnd, (AlignedEnd + MADEIRA_TRAP_PAGE_SIZE - 1) & MADEIRA_TRAP_PAGE_MASK}};
+    for (const auto& [Begin, End] : Beside) {
+      const bool Code = Begin < End && [&]() {
+        std::shared_lock Lock(IntervalsLock);
+        return RWXIntervals.Intersect({Begin, End});
+      }();
+      if (Code) {
+        InvalidateIntervalInternal(Begin, End - Begin);
+      }
+    }
+  }
+}
+
+void InvalidationTracker::HandleProcessExecuteFlagsChange("""),
+])
 # Proton leaves this out of x86's FlushInstructionCache, which needs none there. An ARM64EC build counts as x86_64 too, and there the emulator
 # must hear of the flush.
 swap("wine/dlls/kernelbase/memory.c", [
