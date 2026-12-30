@@ -238,7 +238,9 @@ def often(run, last, keys, most):
     """The sequences that save the most jumps. run: the number of each word's piece, 0 for none; last: where a sequence must end."""
     n, found = len(run), []
     names, good = run.astype("u8"), (run != 0) & ~last
-    for length in range(2, LONGEST + 1):
+    if n < 2:
+        return []
+    for length in range(2, min(n, LONGEST) + 1):
         at = np.flatnonzero(good[:n - length + 1] & (run[length - 1:] != 0))
         # The number of all but its last word, and that word: numbered again, they name the sequence
         _, first, name, count = np.unique(names[at] << np.uint64(32) | run[at + length - 1], return_index=True, return_inverse=True, return_counts=True)
