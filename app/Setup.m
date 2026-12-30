@@ -12,6 +12,8 @@ extern void shell_notes(void), shell_note(const char *fmt, ...), shell_leave_deb
 extern const char *shell_last_note(void);
 extern NSArray<NSString *> *own_games(void);  // OwnGames.m
 extern void own_game_add(UIViewController *on, void (^said)(NSString *what, bool busy)), own_game_remove(NSString *name);
+extern NSArray<NSDictionary *> *storage_list(void);  // Storage.m
+extern long long storage_free(void);
 extern NSString *shell_device(void);
 extern NSString *valve_local(NSString *, bool), *shell_signed_start(UIWindow *, NSString *, bool);
 static bool signed_client(void) { return [NSBundle.mainBundle pathForResource:@"steam-build" ofType:@"txt"] != nil; }
@@ -129,7 +131,19 @@ static UIButton *pick(NSString *key, NSArray<NSString *> *names, NSArray<NSNumbe
     return menu(all);
 }
 
-typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
+// A button at the end of a row; with choices it opens them
+static UIButton *flat(UIButton *b, NSArray<UIAction *> *choices) {
+    UIButtonConfiguration *look = b.configuration;
+    look.contentInsets = NSDirectionalEdgeInsetsZero; b.configuration = look;
+    if (choices) { b.menu = [UIMenu menuWithChildren:choices]; b.showsMenuAsPrimaryAction = YES; }
+    return b;
+}
+static NSString *bytes(long long n) { return [NSByteCountFormatter stringFromByteCount:n countStyle:NSByteCountFormatterCountStyleFile]; }
+
+typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME, STORAGE } Page;
+// Switches mobile data off, opens this app again, and after 20 s puts mobile data back: tools/shortcut.py. Only the Shortcuts app may.
+static NSString *const SHORTCUT = @"DroidDeck Mobile Data";
+static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in Shortcuts at once. Without one the file goes there through the share sheet.
 
 @interface Setup : UIViewController
 @property(nonatomic) UIScrollView *scroll;
@@ -139,10 +153,17 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
 @property(nonatomic) UIProgressView *bar;
 @property(nonatomic) NSString *problem, *drawn, *copied;
 @property(nonatomic) NSTimer *watch;
-@property(nonatomic) NSUInteger checkGeneration;
+@property(nonatomic) NSUInteger checkGeneration, measureGeneration;
 @property(nonatomic) int vpn;  // 1 on, 0 off, -1 not known yet
 @property(nonatomic) bool busy, copying, started, starting, asking, broken, looking;
+@property(nonatomic) bool waiting, offline, connecting;  // for the way to be free; the shortcut switches mobile data off; Clash Mi is turning on the VPN
+@property(nonatomic) bool adding, left;  // the shortcut is being added; the app was left for that
+@property(nonatomic) int attempt;
+@property(nonatomic) UIWindow *notice;
 @property(nonatomic) bool signedStart, prepare, downloadingSigned;
+@property(nonatomic) bool storage, clearing;  // its page is open; something is being deleted
+@property(nonatomic) NSArray<NSDictionary *> *stored;  // nil until measured
+@property(nonatomic) long long space;
 @end
 @implementation Setup
 // On a phone upright, as the apps it leads to are, and on an iPad however it is held. Lying down like Steam while Steam starts.
@@ -167,6 +188,7 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     [self refresh];
 }
 - (Page)page {
+    if (self.storage) return STORAGE;
     if (self.downloadingSigned) return STEAM;
     if (!valve_here() || !windows_here()) return STEAM;
     if (![self own]) return [self stikdebug] ? HOME : STIKDEBUG;
@@ -177,6 +199,7 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
 - (instancetype)init {
     if ((self = [super init])) {
         self.vpn = -1;
+        unlock_mobile_data();  // begins to watch the network
         NSArray *args = NSProcessInfo.processInfo.arguments;
         self.prepare = [args containsObject:@"--prepare-steam"];
         self.signedStart = self.prepare || [args containsObject:@"--signed-steam"];
@@ -216,20 +239,28 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
         [self.bottom.widthAnchor constraintLessThanOrEqualToConstant:520], wide,
         [splash.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor], [splash.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor]]];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(again) name:UIApplicationDidBecomeActiveNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:nil usingBlock:^(NSNotification *n) { self.left = true; }];
     if (self.signedStart) {
         dispatch_async(dispatch_get_main_queue(), ^{ [self start]; });
         return;
     }
+    self.space = storage_free();
     [self wait];
     [self refresh];
     if (!signed_client() && valve_here() && !windows_here()) [self download];
-    else if (self.starting && !shell_unlocked()) [self ask];
+    else if (self.starting && !shell_unlocked()) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2), dispatch_get_main_queue(), ^{  // when the network is known
+        if (self.started) return;
+        if (![self own] || (unlock_vpn() && !unlock_mobile_data())) { [self ask]; return; }
+        [self stop:nil];
+        if ([SAVED boolForKey:@"shortcut"] || !unlock_mobile_data()) [self begin];
+    });
 }
 // Steam starts as soon as something has unlocked the app, which on a development phone can be the computer.
 - (void)wait {
     __block int turn = 0;
     self.watch = [NSTimer scheduledTimerWithTimeInterval:.25 repeats:YES block:^(NSTimer *t) {
         if (shell_unlocked() && valve_here() && windows_here()) [self start];
+        else if (self.connecting && !self.starting && unlock_vpn() && UIApplication.sharedApplication.applicationState == UIApplicationStateActive) [self begin];
         else if (++turn % 8 == 0) [self look];
     }];
 }
@@ -246,8 +277,14 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
             UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
         if (generation != self.checkGeneration) { [self look]; return; }
         self.vpn = outcome == UNLOCK_DONE;
-        if (self.vpn == 1) [SAVED setBool:YES forKey:@"setUp"];
+        if (self.vpn == 1 || unlock_vpn()) [SAVED setBool:YES forKey:@"setUp"];
         if (outcome == UNLOCK_NOT_PAIRED) { unlock_forget(); self.problem = NOT_PAIRED; }
+        if (self.vpn == 1 && self.waiting) {
+            self.waiting = self.connecting = false;
+            [self go:true];
+            [self ask];
+            return;
+        }
         [self refresh];
     });
 }
@@ -256,6 +293,11 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     if (self.signedStart) return;
     ++self.checkGeneration;
     if (self.vpn == 1) self.vpn = -1;
+    self.space = storage_free();
+    [self added];
+    if (self.connecting) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if (self.connecting && UIApplication.sharedApplication.applicationState == UIApplicationStateActive) [self wayFailed:@"The VPN is still off. Connect it in Clash Mi, with the profile DroidDeck.yaml."];
+    });
     [self look];
     [self refresh];
     if (self.starting && !self.asking && !self.started) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{  // from StikDebug
@@ -318,7 +360,8 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     Page page = [self page];
     bool vpnApp = can_open(@"clashmi://"), profile = [SAVED boolForKey:@"vpnProfile"];
     // Drawn anew only when something is different, so that an open menu stays
-    NSString *now = [NSString stringWithFormat:@"%d %d %d %d %d %d %d %d %d %@ %@ %@", page, self.busy, vpnApp, profile, self.vpn, [self own], [self stikdebug], self.broken, self.copying, self.problem, self.copied, own_games()];
+    NSString *now = [NSString stringWithFormat:@"%d %d %d %d %d %d %d %d %d %d %d %d %p %@ %@ %@ %@", page, self.busy, vpnApp, profile, self.vpn, [self own], [self stikdebug], self.broken, self.copying, self.clearing,
+                     unlock_mobile_data(), self.waiting + 2 * [SAVED boolForKey:@"shortcut"] + 4 * self.connecting + 8 * unlock_vpn(), self.stored, bytes(self.space), self.problem, self.copied, own_games()];
     if ([now isEqual:self.drawn]) return;
     self.drawn = now;
     for (UIStackView *s in @[self.content, self.bottom]) for (UIView *v in s.arrangedSubviews) [v removeFromSuperview];
@@ -326,8 +369,9 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     else if (page == PAIR) [self drawPair];
     else if (page == VPN) [self drawVPN:vpnApp profile:profile];
     else if (page == STIKDEBUG) [self drawStikDebug];
+    else if (page == STORAGE) { [self drawStorage]; return; }
     else [self drawHome];
-    if (signed_client() && !self.busy) {
+    if (signed_client() && !self.busy && !self.clearing) {
         bool ready = valve_pinned_here();
         [self.bottom addArrangedSubview:[self link:ready ? @"Start without JIT (highly experimental)" : @"Get Steam for use without JIT (highly experimental)" does:^{
             if (!ready) { self.downloadingSigned = true; [self download]; return; }
@@ -358,6 +402,7 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     [self add:card(@[row(symbol(@"checkmark.seal", 20, BLUE), @"Valve's own client", @"Downloaded from Valve, 330 MB, and never changed", nil),
                      row(symbol(@"gamecontroller", 20, BLUE), @"Your Windows games", @"With the Proton that Steam downloads", nil)]) space:12];
     [self.bottom addArrangedSubview:[self button:update ? @"Try again" : @"Download Steam" does:^{ [self download]; }]];
+    if (update || self.problem) [self.bottom addArrangedSubview:[self link:@"Free up space" does:^{ [self openStorage:true]; }]];
 }
 - (void)drawPair {
     [self head:1 picture:@"link" title:@"Pair with this iPhone" why:@"iOS lets Steam run only if DroidDeck may unlock itself. You do this once."];
@@ -391,14 +436,49 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     s.layoutMarginsRelativeArrangement = YES; s.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(12, 16, 0, 16);
     return s;
 }
+- (void)drawStorage {
+    [self add:stack(UILayoutConstraintAxisVertical, 2, @[text(@"Storage", 28, UIFontWeightBold, UIColor.whiteColor),
+        text([bytes(self.space) stringByAppendingString:@" free"], 15, UIFontWeightRegular, self.space < 2e9 ? AMBER : SOFT)]) space:12];
+    [self.bottom addArrangedSubview:[self button:@"Done" does:^{ [self openStorage:false]; }]];
+    if (!self.stored || self.clearing) {
+        UIActivityIndicatorView *turning = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+        [turning startAnimating];
+        [self add:card(@[row(turning, self.clearing ? @"Deleting" : @"Measuring", nil, nil)]) space:12];
+        return;
+    }
+    NSArray *titles = @[@"Games", @"Other", @"In use"];
+    for (int group = 0; group < 3; group++) {
+        NSMutableArray *rows = [NSMutableArray new];
+        for (NSDictionary *i in self.stored) {
+            if ([i[@"group"] intValue] != group) continue;
+            NSString *size = bytes([i[@"size"] longLongValue]), *detail = i[@"detail"];
+            UIButton *delete = nil;
+            if (i[@"remove"]) {
+                UIAction *sure = [UIAction actionWithTitle:i[@"ask"] image:nil identifier:nil handler:^(UIAction *a) { [self clear:i]; }];
+                sure.attributes = UIMenuElementAttributesDestructive;
+                delete = flat([self link:@"Delete" does:^{}], @[sure]);
+                delete.accessibilityLabel = [@"Delete " stringByAppendingString:i[@"title"]];
+            }
+            [rows addObject:row(nil, i[@"title"], detail.length ? [NSString stringWithFormat:@"%@. %@", size, detail] : size, delete)];
+        }
+        if (!rows.count && group) continue;
+        [self add:[self title:titles[group]] space:8];
+        [self add:card(rows.count ? rows : @[row(nil, @"No games installed", nil, nil)]) space:12];
+    }
+}
 - (void)drawHome {
-    bool own = [self own], off = own && self.vpn == 0;
+    bool own = [self own], off = own && self.vpn == 0, shortcut = [SAVED boolForKey:@"shortcut"], mobile = unlock_mobile_data();
     NSString *version = NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"];
     [self add:stack(UILayoutConstraintAxisHorizontal, 14, @[logo(52), stack(UILayoutConstraintAxisVertical, 1, @[text(@"DroidDeck", 26, UIFontWeightBold, UIColor.whiteColor),
         text([@"Version " stringByAppendingString:version], 13, UIFontWeightRegular, SOFT)])]) space:20];
 
     UIView *state = !own ? row(symbol(@"lock.open", 20, BLUE), @"StikDebug unlocks the app", @"Its VPN has to be on", nil)
-        : off ? row(symbol(@"exclamationmark.circle.fill", 20, AMBER), @"The VPN is off", @"Turn it on in Clash Mi, with the DroidDeck profile.", nil)
+        : self.connecting ? row(symbol(@"circle.dotted", 20, BLUE), @"Turning on the VPN", @"Come back here when Clash Mi is connected", nil)
+        : self.waiting ? row(symbol(@"circle.dotted", 20, BLUE), @"Starting Steam", @"Mobile data is off for a moment", nil)
+        : off && !unlock_vpn() ? row(symbol(@"lock.open", 20, BLUE), @"The VPN is off", @"Start Steam opens Clash Mi and connects it. Then come back here.", nil)
+        : off && mobile && !shortcut ? row(symbol(@"plus.circle.fill", 20, BLUE), @"Without Wi-Fi, one thing to add", @"Start Steam gives you a shortcut that switches mobile data off for about 20 seconds. Tap Shortcuts, then Add Shortcut, and come back.", nil)
+        : off && mobile ? row(symbol(@"checkmark.circle.fill", 20, GOOD), @"Ready", @"Mobile data goes off for about 20 seconds when Steam starts", nil)
+        : off ? row(symbol(@"exclamationmark.circle.fill", 20, AMBER), @"The VPN does not lead back to the iPhone", @"Select DroidDeck.yaml in Clash Mi and connect again.", nil)
         : self.vpn == 1 ? row(symbol(@"checkmark.circle.fill", 20, GOOD), @"Ready", @"The VPN is on", nil)
         : row(symbol(@"circle.dotted", 20, SOFT), @"Looking for the VPN", nil, nil);
     [self add:card(@[state]) space:12];
@@ -415,6 +495,13 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
         [start addObject:row(nil, @"Unlocked by", nil, menu(@[way(@"DroidDeck", true), way(@"StikDebug", false)]))];
     }
     [self add:card(start) space:12];
+
+    if (!self.broken) {
+        bool full = self.space < 2e9;
+        [self add:[self title:@"Storage"] space:8];
+        [self add:card(@[row(full ? symbol(@"exclamationmark.circle.fill", 20, AMBER) : nil, full ? @"Your iPhone is almost full" : @"Games and temporary files",
+                             [bytes(self.space) stringByAppendingString:@" free"], flat([self link:@"Manage" does:^{ [self openStorage:true]; }], nil))]) space:12];
+    }
 
     [self add:[self title:@"Windows games that are not from Steam"] space:8];
     NSMutableArray *games = [NSMutableArray new];
@@ -451,11 +538,9 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     [self add:card(@[row(nil, @"Log of the last start", @"Without your login name", share), row(nil, @"Set up again", nil, anew)]) space:12];
 
     if (self.broken) return;
-    [self.bottom addArrangedSubview:[self button:off ? @"Turn on the VPN" : @"Start Steam" does:^{
-        if (off) open_page(@"clashmi://connect");
-        else { [SAVED setBool:NO forKey:@"signedSteam"]; self.problem = nil; [self go:true]; [self ask]; }
-    }]];
-    if (off) [self.bottom addArrangedSubview:[self link:@"Add the profile again" does:^{ [self addProfile]; }]];
+    if (self.waiting) return;
+    [self.bottom addArrangedSubview:[self button:@"Start Steam" does:^{ [self begin]; }]];
+    if (own && self.problem) [self.bottom addArrangedSubview:[self link:@"Add the profile again" does:^{ [self addProfile]; }]];
 }
 
 // Doing
@@ -463,9 +548,40 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
 - (void)go:(bool)starting {
     ++self.checkGeneration;
     self.starting = starting;
+    self.storage = false;
     self.doing.text = @"Starting Steam";
     [self refresh];
     [self setNeedsUpdateOfSupportedInterfaceOrientations];
+}
+// The one button: unlocks at once where iOS lets it, and else has the shortcut make way first
+- (void)begin {
+    [SAVED setBool:NO forKey:@"signedSteam"];
+    self.problem = nil;
+    self.offline = unlock_mobile_data();
+    self.waiting = self.connecting = false;
+    if (![self own] || (!self.offline && unlock_vpn())) { [self go:true]; [self ask]; return; }
+    if (!unlock_vpn()) {
+        self.waiting = self.connecting = true;
+        self.vpn = 0;
+        [self refresh];
+        open_page(@"clashmi://connect");
+        return;
+    }
+    if (![SAVED boolForKey:@"shortcut"]) { [self addShortcut]; return; }
+    self.waiting = true;
+    self.vpn = 0;
+    [self refresh];
+    open_page([NSString stringWithFormat:@"shortcuts://x-callback-url/run-shortcut?name=%@&x-error=droiddeck%%3A%%2F%%2Ffailed", [SHORTCUT stringByReplacingOccurrencesOfString:@" " withString:@"%20"]]);
+    shell_note("shortcut: asked for");
+    int attempt = ++self.attempt;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 40 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if (self.waiting && !self.connecting && attempt == self.attempt) [self wayFailed:@"Mobile data did not go off. Try again, or connect to Wi-Fi."];
+    });
+}
+- (void)wayFailed:(NSString *)problem {
+    if (self.started || self.starting) return;
+    self.waiting = self.connecting = false;
+    [self stop:problem];
 }
 - (void)stop:(NSString *)problem {
     self.problem = problem;
@@ -474,11 +590,39 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
 - (void)reset:(bool)steam {
     ++self.checkGeneration;
     unlock_forget();
-    for (NSString *key in @[@"setUp", @"vpnProfile", @"unlockItself", @"startAtOnce", @"signedSteam", @"fillScreen"]) [SAVED removeObjectForKey:key];
+    for (NSString *key in @[@"setUp", @"vpnProfile", @"unlockItself", @"startAtOnce", @"signedSteam", @"fillScreen", @"shortcut"]) [SAVED removeObjectForKey:key];
     if (steam) valve_forget();
     self.vpn = -1;
+    self.waiting = self.connecting = false;
     self.problem = nil;
     [self refresh];
+}
+- (void)addShortcut {
+    self.adding = true;
+    self.left = false;
+    if (SHORTCUT_PAGE.length) {  // whether it was added there shows when it is run
+        [SAVED setBool:YES forKey:@"shortcut"];
+        open_page(SHORTCUT_PAGE);
+        return;
+    }
+    NSURL *file = [NSBundle.mainBundle URLForResource:SHORTCUT withExtension:@"shortcut"];
+    if (!file) return;
+    UIActivityViewController *to = [[UIActivityViewController alloc] initWithActivityItems:@[file] applicationActivities:nil];
+    to.popoverPresentationController.sourceView = self.bottom;
+    to.completionWithItemsHandler = ^(UIActivityType type, BOOL done, NSArray *items, NSError *e) {
+        shell_note("shortcut: %s by %s %s", done ? "taken" : "not taken", type.UTF8String, e.localizedDescription.UTF8String ?: "");
+        if (!done) { self.adding = false; return; }
+        [SAVED setBool:YES forKey:@"shortcut"];
+        if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive) [self added];
+        [self refresh];
+    };
+    [self presentViewController:to animated:YES completion:nil];
+}
+// Back from adding the shortcut, Steam starts as it was asked to
+- (void)added {
+    if (!self.adding || !self.left || ![SAVED boolForKey:@"shortcut"]) return;
+    self.adding = false;
+    [self begin];
 }
 - (void)addProfile { [SAVED setBool:YES forKey:@"vpnProfile"]; open_page(VPN_PROFILE); }
 - (void)pair {
@@ -488,21 +632,80 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
         [self refresh];
     });
 }
+- (void)openStorage:(bool)open {
+    self.storage = open;
+    self.scroll.contentOffset = CGPointZero;
+    if (open && !self.clearing) [self measure]; else [self refresh];
+}
+- (void)measure {
+    self.stored = nil;
+    [self refresh];
+    NSUInteger generation = ++self.measureGeneration;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSArray *all = storage_list();
+        long long space = storage_free();
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (generation != self.measureGeneration) return;
+            self.stored = all; self.space = space;
+            [self refresh];
+        });
+    });
+}
+- (void)clear:(NSDictionary *)item {
+    if (self.clearing || self.started) return;
+    self.clearing = true;
+    [self refresh];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        ((void (^)(void))item[@"remove"])();
+        dispatch_async(dispatch_get_main_queue(), ^{ self.clearing = false; [self measure]; });
+    });
+}
 // The app's own helper
 - (void)askHelper {
     if (self.asking) return;
+    // No use trying on mobile data, and it would take 18 s to say so
+    if (unlock_mobile_data()) {
+        shell_note("unlock: mobile data is the connection");
+        self.vpn = 0;
+        [self stop:self.offline ? @"Mobile data came back too early. Try again." : nil];
+        return;
+    }
     self.asking = true;
+    UIWindowScene *scene = self.view.window.windowScene;
     unlock_ask(^(int outcome) {
         if (outcome < 0) { self.doing.text = @"Downloading Apple's developer image (20 MB)"; return; }
         self.asking = false;
         shell_note("unlock: %d", outcome);
+        bool offline = self.offline;
+        self.offline = false;
+        // The helper answers once it has let go of the app, and nothing needs the VPN after that.
+        if (outcome == UNLOCK_DONE && offline) [self say:@"Mobile data comes back in a moment" in:scene];
         if (outcome == UNLOCK_DONE) return;
         if (outcome == UNLOCK_NOT_REACHED) self.vpn = 0;
         if (outcome == UNLOCK_NOT_PAIRED) unlock_forget();
         [self stop:outcome == UNLOCK_NOT_PAIRED ? NOT_PAIRED
+            : outcome == UNLOCK_NOT_REACHED ? @"The VPN does not lead back to the iPhone. Open Clash Mi and check that DroidDeck.yaml is selected."
+            : outcome == UNLOCK_NEEDS_IMAGE && offline ? @"After the iPhone has restarted, the first unlock needs the internet. Do it once on Wi-Fi."
             : outcome == UNLOCK_NEEDS_IMAGE ? @"Apple's developer image could not be downloaded. Check the internet connection."
             : outcome == UNLOCK_FAILED ? [NSString stringWithFormat:@"The app could not unlock itself.\n%s", shell_last_note()] : nil];
     });
+}
+// Above Steam, which has the screen by then
+- (void)say:(NSString *)what in:(UIWindowScene *)scene {
+    if (!scene) return;
+    UILabel *label = text(what, 15, UIFontWeightSemibold, UIColor.whiteColor);
+    label.textAlignment = NSTextAlignmentCenter;
+    label.backgroundColor = [UIColor colorWithWhite:.1 alpha:.92]; label.layer.cornerRadius = 14; label.layer.masksToBounds = YES;
+    label.translatesAutoresizingMaskIntoConstraints = NO;
+    self.notice = [[UIWindow alloc] initWithWindowScene:scene];
+    self.notice.windowLevel = UIWindowLevelAlert; self.notice.userInteractionEnabled = NO;
+    self.notice.rootViewController = [Screen new];
+    UIView *on = self.notice.rootViewController.view;
+    [on addSubview:label];
+    [NSLayoutConstraint activateConstraints:@[[label.centerXAnchor constraintEqualToAnchor:on.centerXAnchor], [label.topAnchor constraintEqualToAnchor:on.safeAreaLayoutGuide.topAnchor constant:12],
+        [label.heightAnchor constraintEqualToConstant:44], [label.widthAnchor constraintEqualToConstant:label.intrinsicContentSize.width + 36]]];
+    self.notice.hidden = NO;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 12 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ self.notice.hidden = YES; self.notice = nil; });
 }
 - (void)download {
     if (self.busy) return;
@@ -541,7 +744,7 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     }];
 }
 - (void)start {
-    if (self.started || self.busy) return;
+    if (self.started || self.busy || self.clearing) return;
     if (!self.starting) [self go:true];
     self.started = true;
     [self.watch invalidate];
@@ -609,6 +812,16 @@ typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME } Page;
     self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
     self.window.rootViewController = [Setup new];
     [self.window makeKeyAndVisible];
+}
+- (void)scene:(UIScene *)scene openURLContexts:(NSSet<UIOpenURLContext *> *)contexts {  // the shortcut brings the app back, or Shortcuts could not run it
+    UIViewController *setup = self.window.rootViewController;
+    NSURL *url = contexts.anyObject.URL;
+    shell_note("shortcut: back with %s", url.absoluteString.stringByRemovingPercentEncoding.UTF8String);
+    if (![url.host isEqual:@"failed"] || ![setup isKindOfClass:Setup.class]) return;
+    [SAVED removeObjectForKey:@"shortcut"];
+    NSString *why = @"";
+    for (NSURLQueryItem *i in [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO].queryItems) if ([i.name isEqual:@"errorMessage"] && i.value) why = [@" " stringByAppendingString:i.value];
+    [(Setup *)setup wayFailed:[NSString stringWithFormat:@"The shortcut did not run.%@ Start Steam adds it again.", why]];
 }
 @end
 int main(int argc, char **argv) {
