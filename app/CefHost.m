@@ -30,7 +30,7 @@ static bool on_chip;  // the graphics chip paints the pages; Documents/cefsoft.t
 void metal_fix(NSString *angle_shaders);
 extern NSString *own_folder(void), *valve_folder;
 extern int (*valve_program(const char *name))(int, char **);
-extern void *valve_load(const char *name);
+extern void *valve_symbol(const char *library, const char *name);
 extern const char *valve_ready(const char *name);
 extern void valve_works(void);
 static _Atomic bool drawn;
@@ -626,9 +626,8 @@ static void steam_rests(void) {
 }
 static void size_connection_list(void) {
     enum { MANY = 32 };
-    void *lib = valve_load("steamclient.dylib");
-    int (*open)(void) = dlsym(lib, "Steam_CreateSteamPipe"), all[MANY], n = 0;
-    bool (*close)(int) = dlsym(lib, "Steam_BReleaseSteamPipe");
+    int (*open)(void) = valve_symbol("steamclient.dylib", "Steam_CreateSteamPipe"), all[MANY], n = 0;
+    bool (*close)(int) = valve_symbol("steamclient.dylib", "Steam_BReleaseSteamPipe");
     for (int i = 0; open && close && !n && i < 500; i++) {
         if (i) usleep(20000);  // Steam did not listen yet
         must_wait = true;

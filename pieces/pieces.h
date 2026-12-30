@@ -8,6 +8,7 @@ bool start(bool is64);                       // before FEX allocates anything
 bool active();
 extern void (*say)(const char *line); // set before start: gets the words that ran and have no piece of their own, and why the program ends
 extern bool dump;                     // say gets FEX's code instead of the words without a piece
+extern void (*lost)(uint64_t code, const uint64_t *x); // gets where a program went that has no code there, and its registers
 void *allocate(size_t size);                 // memory for code, zeroed; nullptr when there is none left
 void release(void *at, size_t size);
 void changed(const void *at, size_t size);   // code there is new

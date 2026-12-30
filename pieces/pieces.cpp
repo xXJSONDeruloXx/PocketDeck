@@ -17,6 +17,9 @@
 #define LIBRARY(p) \
     extern "C" { extern const uint8_t p##first[], p##end[]; extern const uint32_t p##table[]; \
     extern const uint8_t p##kinds[], p##kindsend[]; void p##other(); void p##resume(); void p##enter(uint64_t, uint64_t, void *); }
+#ifdef PIECES_APP
+#include <mach/mach.h>
+#endif
 #ifdef PIECES_MAC
 constexpr unsigned kPosition64 = 28;
 #elif defined(ARCHITECTURE_arm64ec) || defined(PIECES_EC_REGISTERS)
@@ -145,6 +148,14 @@ static uint64_t reserve(size_t size, size_t align) {
     const uint64_t at = uint64_t(FEXCore::Allocator::VirtualAlloc(size + align, false, false)); // where no program of Windows has its own
     return at ? (at + align - 1) & ~uint64_t(align - 1) : 0;
 #else
+#ifdef PIECES_APP
+    // The only free place of this size is from 0x7000000000 on. Games have the first 256 MB by force, and the browser needs whole blocks of 16 GB, so: in between.
+    for (vm_address_t low = 0x7020000000; low < 0x7300000000; low += 1 << 28) {
+        vm_address_t at = low;
+        if (const auto e = vm_map(mach_task_self(), &at, size + align, 0, VM_FLAGS_FIXED, 0, 0, false, VM_PROT_NONE, VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_COPY); !e)
+            return (at + align - 1) & ~uint64_t(align - 1);
+    }
+#endif
     void *p = mmap(nullptr, size + align, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     return p == MAP_FAILED ? 0 : (uint64_t(p) + align - 1) & ~uint64_t(align - 1);
 #endif
@@ -229,6 +240,7 @@ void release(void *p, size_t size) {
 }
 
 void (*say)(const char *);
+void (*lost)(uint64_t, const uint64_t *);
 bool dump;
 static void tell(const uint32_t *w, size_t n) {
     char line[620];
@@ -504,6 +516,7 @@ void pieces_other(void *cell) {
     const bool good = pieces::chain(static_cast<pieces::Cell *>(cell));
     if (pieces::say && !pieces::dump) pieces::missing(w);
     if (good) return;
+    if (pieces::lost) pieces::lost(pieces::codeOf(cell), static_cast<uint64_t *>(__builtin_frame_address(0)) + 2);
     char line[60];
     snprintf(line, sizeof line, "needs a piece for %08x", w);
     pieces::say ? pieces::say(line) : void(fprintf(stderr, "%s\n", line));

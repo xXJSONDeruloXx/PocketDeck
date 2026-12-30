@@ -1,6 +1,7 @@
 // Ways into the program's code for everything of Apple's that calls it. iOS ends an app that jumps to code it did not sign, so nothing of Apple's
 // may ever hold an address of the program's functions: it gets a signed stub (enter.S) instead. Included by valve.cpp.
 #include <cstring>
+#include <mach/mach.h>
 #include <mutex>
 #include <objc/message.h>
 #include <objc/runtime.h>
@@ -28,14 +29,18 @@ static uint64_t way(uint64_t at) {
 }
 template <class T> static void turn(T &field) { uint64_t v; memcpy(&v, &field, 8); v = way(v); memcpy(&field, &v, 8); }
 
-// A block: its function, and those that copy and drop what it holds
-static void block(uint64_t at) {
-    struct Descriptor { uint64_t reserved, size, copy, dispose; };
-    struct Block { void *isa; int flags, reserved; uint64_t invoke; Descriptor *descriptor; };
-    if (!at) return;
-    auto *b = reinterpret_cast<Block *>(at);
+static bool codeAt(uint64_t at);  // valve.cpp: whether an address is in the program's instructions
+// A block: its function, and those that copy and drop what it holds. One that the program has just made lies on its stack, a constant one in its data
+// (virtuals() has turned those), and the runtime makes all others by copying.
+extern "C" void *_NSConcreteStackBlock[], *_NSConcreteGlobalBlock[];
+struct Block { void *isa; int flags, reserved; uint64_t invoke; struct { uint64_t reserved, size, copy, dispose; } *descriptor; };
+static void block(Block *b) {
     if (pieces::contains(b->invoke)) turn(b->invoke);
     if (b->flags & 1 << 25 && pieces::contains(uint64_t(b->descriptor))) turn(b->descriptor->copy), turn(b->descriptor->dispose);
+}
+static void argument(uint64_t &x, const uint64_t *sp) {
+    if (pieces::contains(x)) { if (codeAt(x)) x = way(x); }
+    else if (!(x & 7) && x - uint64_t(sp) < 1 << 18 && *reinterpret_cast<void **>(x) == _NSConcreteStackBlock) block(reinterpret_cast<Block *>(x));
 }
 static void action(uint64_t *x) { // sigaction: a changed copy, for the program may keep its own
     if (!x[1]) return;
@@ -61,7 +66,7 @@ static const std::unordered_map<std::string, Taker> takers = {
     {"dispatch_source_set_event_handler_f", {1 << 1}}, {"dispatch_source_set_cancel_handler_f", {1 << 1}}, {"dispatch_source_set_registration_handler_f", {1 << 1}},
     {"dispatch_async", {0, nullptr, 1 << 1}}, {"dispatch_sync", {0, nullptr, 1 << 1}}, {"dispatch_once", {0, nullptr, 1 << 1}}, {"dispatch_after", {0, nullptr, 1 << 2}},
     {"dispatch_group_async", {0, nullptr, 1 << 2}}, {"dispatch_source_set_event_handler", {0, nullptr, 1 << 1}}, {"dispatch_source_set_cancel_handler", {0, nullptr, 1 << 1}},
-    {"_Block_copy", {0, nullptr, 1}}, {"CGDisplayStreamCreateWithDispatchQueue", {0, nullptr, 1 << 6}},
+    {"_Block_copy", {0, nullptr, 1}}, {"objc_retainBlock", {0, nullptr, 1}}, {"objc_msgSend", {0, nullptr, 0xfc}}, {"objc_msgSendSuper2", {0, nullptr, 0xfc}}, {"class_addMethod", {1 << 2}}, {"CGDisplayStreamCreateWithDispatchQueue", {0, nullptr, 1 << 6}},
     {"_ZNSt3__111__call_onceERVmPvPFvS2_E", {1 << 2}}, {"_ZSt13set_terminatePFvvE", {1}}, {"_ZSt15set_new_handlerPFvvE", {1}},
     {"SCNetworkReachabilitySetCallback", {1 << 1, observe}}, {"IORegisterForSystemPower", {1 << 2}}, {"IOServiceAddMatchingNotification", {1 << 3}}, {"IOServiceAddInterestNotification", {1 << 3}},
     {"FSEventStreamCreate", {1 << 1, events}}, {"CFRunLoopSourceCreate", {0, source}}, {"CFRunLoopTimerCreate", {1 << 5}}, {"CFRunLoopObserverCreate", {1 << 4}},
@@ -71,17 +76,50 @@ static const std::unordered_map<std::string, Taker> takers = {
     {"VTDecompressionSessionCreate", {0, [](uint64_t *x) { context(x[4], 0, 0); }}}, {"VTCompressionSessionCreate", {1 << 7}},
     {"CVPixelBufferCreateWithBytes", {1 << 6}}, {"CGDataProviderCreateWithData", {1 << 3}},
     {"inflateInit_", {0, stream}}, {"inflateInit2_", {0, stream}}, {"deflateInit_", {0, stream}}, {"deflateInit2_", {0, stream}},
+    {"SDL_AddEventWatch", {1}}, {"SDL_SetLogOutputFunction", {1}}, {"SDL_OpenAudioDeviceStream", {1 << 2}},
     {"BZ2_bzDecompressInit", {0, bzip}}, {"BZ2_bzCompressInit", {0, bzip}},
 };
-static struct { uint64_t to; const Taker *taker; } gates[4096];
+static struct { uint64_t to; const Taker *taker; const char *name; bool called; uint8_t told; } gates[4096];
+
+// VALVE_WATCH=1: all of the system's functions go through a gate, which tells of each one's first call and of code addresses that nobody turned
+static bool watching() { static const bool is = getenv("VALVE_WATCH"); return is; }
+static bool readable(uint64_t at) {
+    static const uint64_t page = 16384;
+    static thread_local uint64_t good;
+    if (at < 1ull << 32 || at & 7 || at >> 47) return false;
+    if (at / page == good) return true;
+    char seen;
+    vm_size_t got = 0;
+    if (vm_read_overwrite(mach_task_self(), at & ~(page - 1), 1, vm_address_t(&seen), &got)) return false;
+    good = at / page;
+    return true;
+}
+static bool executable(uint64_t at) {
+    vm_address_t from = at;
+    vm_size_t size = 0;
+    natural_t depth = 16;
+    vm_region_submap_info_64 about;
+    mach_msg_type_number_t count = VM_REGION_SUBMAP_INFO_COUNT_64;
+    return !vm_region_recurse_64(mach_task_self(), &from, &size, &depth, vm_region_recurse_info_t(&about), &count) && from <= at && about.protection & VM_PROT_EXECUTE;
+}
+static void watch(uint64_t n, const uint64_t *x) {
+    auto &g = gates[n];
+    if (!g.called) g.called = true, fprintf(stderr, "first %s\n", g.name);
+    for (unsigned i = 0; i < 8; i++) {
+        if (g.told >> i & 1) continue;
+        if (codeAt(x[i])) g.told |= 1 << i, fprintf(stderr, "UNTURNED %s x%u\n", g.name, i);
+        else if (readable(x[i])) for (unsigned k = 0; k < 6; k++) if (const uint64_t at = x[i] + 8 * k; readable(at) && codeAt(*reinterpret_cast<uint64_t *>(at))) { g.told |= 1 << i; fprintf(stderr, "HOLDS %s x%u+%u\n", g.name, i, k * 8); break; }
+    }
+}
 
 uint64_t valve_gate(uint64_t n, uint64_t *x) {
     const Taker &t = *gates[n].taker;
     for (unsigned i = 0; i < 8; i++) {
         if (t.functions >> i & 1) x[i] = way(x[i]);
-        if (t.blocks >> i & 1) block(x[i]);
+        if (t.blocks >> i & 1) argument(x[i], x);
     }
     if (t.more) t.more(x);
+    if (watching()) watch(n, x);
     return gates[n].to;
 }
 // What an import of the program becomes. The app's own stand-ins for system functions have the same name after Z or Y.
@@ -89,11 +127,16 @@ static uint64_t gate(const char *name, uint64_t to) {
     if (!to || pieces::contains(to)) return to;
     auto it = takers.find(name + 1);
     if (it == takers.end() && (name[1] == 'Z' || name[1] == 'Y')) it = takers.find(name + 2);
-    if (it == takers.end()) return to;
+    static const Taker nothing = {};
+    const Taker *taker = it == takers.end() ? &nothing : &it->second;
+    if (taker == &nothing && !(watching() && executable(to))) return to;
     static uint32_t count;
     static std::unordered_map<uint64_t, uint32_t> have;
     auto [at, fresh] = have.try_emplace(to, count);
-    if (fresh) gates[count++] = {to, &it->second};
+    if (fresh) {
+        if (count == 4096) { fprintf(stderr, "no more gates\n"); abort(); }
+        gates[count++] = {to, taker, strdup(name), false, 0};
+    }
     return uint64_t(valve_gates) + at->second * 8;
 }
 
@@ -114,7 +157,9 @@ static void virtuals(uint8_t *from, size_t size, uint64_t kinds[3]) {
         else if (t[0] == kinds[2]) for (uint32_t i = 0, count = uint32_t(t[2] >> 32); i < count && i < 32; i++) is |= self(self, t[3 + 2 * i], deep + 1);
         return known[type] = is;
     };
-    size_t turned = 0;
+    size_t turned = 0, blocks = 0;
+    for (size_t i = 0; i + 4 <= n; i++) if (w[i] == uint64_t(_NSConcreteGlobalBlock) && codeAt(w[i + 2])) block(reinterpret_cast<Block *>(w + i)), blocks++;
+    if (blocks) fprintf(stderr, "  %zu constant blocks\n", blocks);
     for (size_t i = 1; i < n; i++) {
         if (int64_t(w[i - 1]) > 0 || int64_t(w[i - 1]) < -(1 << 20) || !isType(w[i]) || !apples(apples, w[i], 0)) continue;
         for (size_t k = i + 1; k < n && pieces::contains(w[k]) && !isType(w[k]); k++) w[k] = way(w[k]), turned++;

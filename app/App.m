@@ -1,6 +1,7 @@
 // Steam: Valve's client for the Mac, with its own Chromium, in this app. The shell calls app_start when code can be loaded (shell.m).
 #include <sys/resource.h>
 #import <UIKit/UIKit.h>
+#include <sys/clonefile.h>
 #include <sys/stat.h>
 #import <Metal/Metal.h>
 #include <dlfcn.h>
@@ -21,7 +22,8 @@ static volatile bool given_up;  // the title says why
 static NSString *documents, *steam_dir;
 NSString *valve_folder;  // Valve's packages as downloaded and unpacked
 extern bool valve_open(NSString *folder, NSString *links);
-extern void *valve_load(const char *name);
+extern void *valve_load(const char *name), *valve_symbol(const char *library, const char *name);
+extern bool valve_pieces(void);
 extern int (*valve_program(const char *name))(int, char **);
 extern NSString *own_folder(void);
 extern void *shell_view(const char *path, size_t *size, bool *known);
@@ -193,13 +195,21 @@ NSString *steam_play_tools(void) {
     return [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:all options:0 error:nil] encoding:NSUTF8StringEncoding];
 }
 
+// Development only: Documents/pieces-steam.txt starts Steam from pieces, in a home folder of its own
+static bool pieces_wanted(void) {
+    return [NSFileManager.defaultManager fileExistsAtPath:[NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"pieces-steam.txt"]];
+}
 // Steam writes next to its own files, so its folder lives in the app data. ValveUpdate.m puts Valve's shared files there.
 static void lay_out(void) {
     NSFileManager *fm = NSFileManager.defaultManager;
-    NSString *home = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"home"];
+    NSString *home = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:pieces_wanted() ? @"home-pieces" : @"home"];
     steam_dir = [home stringByAppendingPathComponent:@"Steam"];
     for (NSString *d in @[@"config", @"logs", @"package"])
         [fm createDirectoryAtPath:[steam_dir stringByAppendingPathComponent:d] withIntermediateDirectories:YES attributes:nil error:nil];
+    // A test home has Valve's shared files, but nothing of the account
+    if (pieces_wanted()) for (NSString *n in @[@"clientui", @"controller_base", @"friends", @"graphics", @"public", @"resource", @"steamui", @"tenfoot", @"laid_out", @"steam_dev.cfg"])
+        clonefile([[home.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"home/Steam"] stringByAppendingPathComponent:n].fileSystemRepresentation,
+                  [steam_dir stringByAppendingPathComponent:n].fileSystemRepresentation, 0);
     NSString *usual = [home stringByAppendingPathComponent:@"Library/Application Support"];
     [fm createDirectoryAtPath:usual withIntermediateDirectories:YES attributes:nil error:nil];
     [fm removeItemAtPath:[usual stringByAppendingPathComponent:@"Steam"] error:nil];
@@ -350,6 +360,7 @@ static void run(void) {
     if (valve_test()) return;
     if (shell_signed()) valve_bundled();
     else if (!valve_open(valve_folder, [own_folder() stringByAppendingPathComponent:@"links"])) { not_loaded(@"Steam's files are missing."); return; }
+    if (pieces_wanted() && !valve_pieces()) { not_loaded(@"Steam's files did not load."); return; }
     const char *libs[] = {"crashhandler", "libtier0_s", "libvstdlib_s", "libaudio", "filesystem_stdio", "steamclient", "libvideo", "vgui2_s", "chromehtml", "steamui"};
     for (int i = 0; i < 10; i++) {
         char name[64]; snprintf(name, sizeof name, "%s.dylib", libs[i]);
@@ -372,7 +383,7 @@ static void run(void) {
     tell("Steam's browser is loaded");
     valve_load_rest();
     if (!shell_signed() && ![NSFileManager.defaultManager fileExistsAtPath:[documents stringByAppendingPathComponent:@"debugger.txt"]]) shell_leave_debugger();
-    int (*start)(int, const char **, void *) = dlsym(lib, "SteamDllMainEx");
+    int (*start)(int, const char **, void *) = valve_symbol("steamui.dylib", "SteamDllMainEx");
     NSMutableArray *args = [@[@"steam_osx", @"-noverifyfiles", @"-nobootstrapupdate", @"-skipinitialbootstrap", @"-gamepadui", @"-nocrashdialog"] mutableCopy];
     NSString *extra = [NSString stringWithContentsOfFile:[documents stringByAppendingPathComponent:@"args.txt"] encoding:NSUTF8StringEncoding error:nil];
     for (NSString *s in [extra componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]) if (s.length) [args addObject:s];
@@ -380,7 +391,7 @@ static void run(void) {
     int argc = 0;
     for (NSString *s in args) if (argc < 63) argv[argc++] = strdup(s.UTF8String);
     say(@"Starting Steam");
-    find_offline((const void *)start);
+    if (!pieces_wanted()) find_offline((const void *)start);
     probe_log("starting steamui %p, offline state %s", start, offline.look_again ? "found" : "not found");
     int r = start(argc, argv, NULL);
     probe_log("steamui ended with %d", r);

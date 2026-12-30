@@ -306,7 +306,29 @@ const char *valve_ready(const char *name) {
     }
     return full(i).fileSystemRepresentation;
 }
+// Without the unlock and without Valve's code being signed: its libraries run from pieces (pieces/mac). Only the web helper's part is still loaded by dyld.
+extern bool valve_pieces_load(const char *const *, int, char **, char **) __attribute__((weak));
+extern void *valve_pieces_symbol(const char *, const char *) __attribute__((weak));
+static bool in_pieces;
+bool valve_pieces(void) {
+    extern char **environ;
+    NSString *packages = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"valve/1797911173"];
+    NSString *text = [NSString stringWithContentsOfFile:[packages.stringByDeletingLastPathComponent.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"pieces-steam.txt"] encoding:NSUTF8StringEncoding error:nil];
+    for (NSString *s in [text componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]) if ([s containsString:@"="]) putenv(strdup(s.UTF8String));
+    const char *paths[FILES];
+    int n = 0;
+    for (int i = 0; i < FILES; i++) if (files[i].kind == STEAM) paths[n++] = strdup([packages stringByAppendingPathComponent:@(files[i].path)].fileSystemRepresentation);
+    return in_pieces = valve_pieces_load(paths, n, (char *[]){"steam_osx", NULL}, environ);
+}
+void *valve_load(const char *name);
+// What one of Valve's libraries exports, whichever way it was loaded
+void *valve_symbol(const char *library, const char *name) {
+    if (in_pieces && strcmp(library, "gameclient.dylib")) return valve_pieces_symbol(library, name);
+    void *lib = valve_load(library);
+    return lib ? dlsym(lib, name) : NULL;
+}
 void *valve_load(const char *name) {
+    if (in_pieces) for (int i = 0; i < FILES; i++) if (files[i].kind == STEAM && !strcmp(leaf(files[i].path), name)) return &files[i];
     CFTimeInterval began = CFAbsoluteTimeGetCurrent();
     const char *path = valve_ready(name);
     void *h = path ? dlopen(path, RTLD_NOW | RTLD_GLOBAL) : NULL;
@@ -315,7 +337,7 @@ void *valve_load(const char *name) {
 }
 // Steam opens some of its libraries only when it needs them, such as after signing in. By then nothing new can be approved, so they are loaded now.
 void valve_load_rest(void) {
-    for (int i = 0; i < FILES; i++) if (files[i].kind == STEAM && !dlopen(full(i).fileSystemRepresentation, RTLD_NOLOAD)) valve_load(leaf(files[i].path));
+    for (int i = 0; i < FILES; i++) if (!in_pieces && files[i].kind == STEAM && !dlopen(full(i).fileSystemRepresentation, RTLD_NOLOAD)) valve_load(leaf(files[i].path));
 }
 // Loads one of Valve's programs and finds where it starts. A program exports nothing useful to look up, so that is found through its header.
 int (*valve_program(const char *name))(int, char **) {
