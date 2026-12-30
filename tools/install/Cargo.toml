@@ -8,7 +8,7 @@ publish = false
 [dependencies]
 # Its default is another TLS library than isideload's, and rustls refuses to choose between two
 idevice = { version = "0.1.68", default-features = false, features = ["ring", "usbmuxd"] }
-isideload = "0.6.3"
+isideload = "1.0.2"
 keyring = { version = "3.6.3", features = ["apple-native", "windows-native", "linux-native-sync-persistent"] }
 rootcause = "0.13.0"
 rpassword = "7"
