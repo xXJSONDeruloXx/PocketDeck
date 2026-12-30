@@ -207,9 +207,17 @@ static void lay_out(void) {
     for (NSString *d in @[@"config", @"logs", @"package"])
         [fm createDirectoryAtPath:[steam_dir stringByAppendingPathComponent:d] withIntermediateDirectories:YES attributes:nil error:nil];
     // A test home has Valve's shared files, but nothing of the account
-    if (pieces_wanted()) for (NSString *n in @[@"clientui", @"controller_base", @"friends", @"graphics", @"public", @"resource", @"steamui", @"tenfoot", @"laid_out", @"steam_dev.cfg"])
+    if (pieces_wanted()) for (NSString *n in @[@"clientui", @"controller_base", @"friends", @"graphics", @"public", @"resource", @"steam", @"steamui", @"tenfoot", @"laid_out", @"steam_dev.cfg"])
         clonefile([[home.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"home/Steam"] stringByAppendingPathComponent:n].fileSystemRepresentation,
                   [steam_dir stringByAppendingPathComponent:n].fileSystemRepresentation, 0);
+    // With the word SESSION=1 the test home gets a fresh copy of the account, which is the way to try a signed-in client without touching the real one.
+    if (pieces_wanted() && [[NSString stringWithContentsOfFile:[documents stringByAppendingPathComponent:@"pieces-steam.txt"] encoding:NSUTF8StringEncoding error:nil] containsString:@"SESSION=1"])
+        for (NSString *n in @[@"config", @"userdata", @"appcache", @"local.vdf", @"registry.vdf"]) {
+            NSString *to = [steam_dir stringByAppendingPathComponent:n];
+            [fm removeItemAtPath:to error:nil];
+            if (clonefile([[home.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"home/Steam"] stringByAppendingPathComponent:n].fileSystemRepresentation,
+                          to.fileSystemRepresentation, 0)) probe_log("copy of %s: %s", n.UTF8String, strerror(errno));
+        }
     NSString *usual = [home stringByAppendingPathComponent:@"Library/Application Support"];
     [fm createDirectoryAtPath:usual withIntermediateDirectories:YES attributes:nil error:nil];
     [fm removeItemAtPath:[usual stringByAppendingPathComponent:@"Steam"] error:nil];

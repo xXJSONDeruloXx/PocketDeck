@@ -364,7 +364,7 @@
   window.__host = (list) => {
     for (const [cmd, browser, body] of list) {
       const name = names[cmd];
-      if (!on[name]) { if (!(unknown[cmd] = (unknown[cmd] || 0) + 1, unknown[cmd] > 1)) log(`message ${cmd} for ${browser}, ${body.length * 0.75 | 0} bytes, not handled`); continue; }
+      if (!on[name]) { if (!(unknown[cmd] = (unknown[cmd] || 0) + 1, unknown[cmd] > 1)) log(`message ${cmd} for ${browser}, ${body.length * 0.75 | 0} bytes, not handled ${body.slice(0, 60)}`); continue; }
       try { on[name](read(fromB64(body)), browser); } catch (e) { problem(name + ': ' + (e.stack || e)); }
     }
   };
