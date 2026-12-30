@@ -67,7 +67,8 @@ static NSString *put_together(NSString *proton) {
         [fm createDirectoryAtPath:here withIntermediateDirectories:YES attributes:nil error:nil];
         NSSet *mine = [NSSet setWithArray:[fm contentsOfDirectoryAtPath:from error:nil]];
         NSString *direct3d12 = [files stringByAppendingPathComponent:[n hasPrefix:@"i386"] ? @"lib/wine/vkd3d-proton/i386-windows" : @"lib/wine/vkd3d-proton/aarch64-windows"];
-        for (NSString *f in has_direct3d12() ? [fm contentsOfDirectoryAtPath:direct3d12 error:nil] : nil) valve += !symlink([direct3d12 stringByAppendingPathComponent:f].fileSystemRepresentation, [here stringByAppendingPathComponent:f].fileSystemRepresentation);
+        if (shell_signed() && ![n hasPrefix:@"i386"]) direct3d12 = [own stringByAppendingPathComponent:@"prepared/lib/wine/vkd3d-proton/aarch64-windows"];
+        for (NSString *f in has_direct3d12() ? [fm contentsOfDirectoryAtPath:direct3d12 error:nil] : nil) if ([f.pathExtension isEqual:@"dll"]) valve += !symlink([direct3d12 stringByAppendingPathComponent:f].fileSystemRepresentation, [here stringByAppendingPathComponent:f].fileSystemRepresentation);
         for (NSString *f in mine) ours += !symlink([from stringByAppendingPathComponent:f].fileSystemRepresentation, [here stringByAppendingPathComponent:f].fileSystemRepresentation);
         // Each file of Valve's holds the code for ARM programs and that for x64 ones. Those for 32-bit programs are apart.
         NSString *valves = [files stringByAppendingPathComponent:[n hasPrefix:@"i386"] ? @"lib/wine/i386-windows" : @"lib/wine/aarch64-windows"];
@@ -306,6 +307,7 @@ bool game_test(void) {
         for (int i = 0; i < n; ++i) free(given[i]);
         return true;
     }
+    if (proton) windows = put_together(proton);  // whether there is Direct3D 12 is known only now
     if (!game_start(prefix, line[0], arguments, line[2], proton ? with_settings(proton, given, arguments, nil) : given, NULL, test_ended))
         probe_log("windows: test launch request rejected");
     return true;

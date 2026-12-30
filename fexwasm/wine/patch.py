@@ -520,7 +520,7 @@ def app():
         ("static void code_pool_empty(void) {\n", "static void code_pool_empty(void) {\n"
          "    if (run == writable) { mmap(run, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE | MAP_FIXED, -1, 0); return; }\n"),
         ("    setenv(\"MADEIRA_EXE\", program, 1);\n", "    setenv(\"MADEIRA_EXE\", program, 1);\n"
-         "    setenv(\"WINE_SIGNED_CODE\", [NSString stringWithFormat:@\"%@/aarch64-windows/code.dylib:%@/aarch64-windows/proton.dylib:%@/arm64ec-windows/code.dylib\", folder, folder, folder].fileSystemRepresentation, 1);\n"),
+         "    setenv(\"WINE_SIGNED_CODE\", [NSString stringWithFormat:@\"%@/aarch64-windows/code.dylib:%@/aarch64-windows/proton.dylib:%@/arm64ec-windows/code.dylib:%@/prepared/lib/wine/vkd3d-proton/aarch64-windows/code.dylib\", folder, folder, folder, folder].fileSystemRepresentation, 1);\n"),
     ]:
         if t.count(old) != 1:
             raise SystemExit(f"Windows.m: found {t.count(old)} times: {old!r}")

@@ -108,6 +108,47 @@ def other_code(d, opt, sections, rva):
     return [((a & ~3) - rva, (a & ~3) - rva + n) for a, n in parts if a & 3 == 2]
 
 
+def for_x64(d, out, opt, sections):
+    """Makes the header of a file for both kinds of programs that which x64 ones get, as Wine does when it loads the file (update_arm64x_mapping)"""
+    def at(rva):
+        s = next(s for s in sections if s[2] <= rva < s[2] + max(s[1], s[3]))
+        return s[4] + rva - s[2]
+    config, length = struct.unpack_from("<II", d, opt + 112 + 10 * 8)
+    if not length or struct.unpack_from("<I", d, at(config))[0] < 0xE6:
+        return
+    offset, number = struct.unpack_from("<IH", d, at(config) + 0xE0)
+    if not number:
+        return
+    p = sections[number - 1][4] + offset
+    version, size = struct.unpack_from("<II", d, p)
+    if version != 1:
+        raise SystemExit(f"dynamic relocations of version {version}")
+    p, end = p + 8, p + 8 + size
+    while p < end:
+        symbol, size = struct.unpack_from("<QI", d, p)
+        p, stop = p + 12, p + 12 + size
+        while symbol == 6 and p + 8 < stop:
+            page, n = struct.unpack_from("<II", d, p)
+            if not n:
+                break
+            q, last, p = p + 8, p + n, p + n
+            while q < last and (e := struct.unpack_from("<H", d, q)[0]):
+                to, kind, arg = page + (e & 0xFFF), e >> 12 & 3, e >> 14
+                q += 2
+                value = bytes(1 << arg)
+                if kind == 1:
+                    value = d[q : q + (1 << arg)]
+                    q += max(1 << arg, 2)
+                elif kind == 2:
+                    by = struct.unpack_from("<H", d, q)[0] * (8 if arg & 2 else 4)
+                    q += 2
+                    if to < len(out):
+                        value = struct.pack("<I", struct.unpack_from("<I", out, to)[0] + (-by if arg & 1 else by) & 0xFFFFFFFF)
+                if to < len(out):
+                    out[to : to + len(value)] = value
+        p = stop
+
+
 def convert(data, name):
     """The changed file, but for where its code is, and the code"""
     d = bytearray(data)
@@ -122,13 +163,17 @@ def convert(data, name):
     code = [s for s in sections if s[5] & 0x20000000 and s[0].rstrip(b"\0") != b".hexpthk"]  # that one is for x64 programs
     if not code and align % PAGE == 0:
         return d, b"", 0
-    if len(code) != 1 or align % PAGE:
+    # With sections closer together than iOS's pages, the header may share one with the code, but nothing else may
+    front = len(code) == 1 and align % PAGE != 0 and code[0][2] < PAGE and code[0][2] == min(s[2] for s in sections) and machine == 0xAA64
+    if len(code) != 1 or align % PAGE and not front:
         raise SystemExit(f"{name}: {len(code)} sections with code, aligned to {align:#x}")
     _, vsize, rva, _, _, _, index = code[0]
     last = next((s for s in sections if s[0].rstrip(b"\0") == b".hexpthk" and s[2] > rva), code[0])  # what is added goes behind this one
     end = min([s[2] for s in sections if s[2] > last[2]] + [(size + PAGE - 1) & ~(PAGE - 1)])
     if any(rva < s[2] < last[2] for s in sections):
         raise SystemExit(f"{name}: a section between those with code")
+    if front and end % PAGE:
+        raise SystemExit(f"{name}: data in the last page of the code")
     body = bytearray(end - rva)
     for s in {code[0][6]: code[0], last[6]: last}.values():
         part = d[s[4] : s[4] + min(s[1], s[3])]
@@ -194,6 +239,11 @@ def convert(data, name):
         if s[3]:
             struct.pack_into("<II", out, table + 40 * s[6] + 16, len(content), len(out))
         out += content if s[3] else b""
+    if front:
+        head = bytearray(out[: min(rva, len(out))])
+        for_x64(d, head, opt, sections)
+        struct.pack_into("<II", head, opt + 112 + 5 * 8, 0, 0)  # Wine has relocated the file when it maps this, but the address in here stays the old one
+        return out, head + bytes(rva - len(head)) + body, 0
     return out, body[: (free + PAGE - 1) & ~(PAGE - 1)], rva
 
 
@@ -247,6 +297,9 @@ if __name__ == "__main__":
     mark = hashlib.sha256(parts[PAGE:]).digest()[:4]  # the same in the library and in each file made with it
     code = bytearray(library(parts))
     code[PAGE - 4 : PAGE] = mark
+    for name, out, at, rva, size in files:
+        if not rva:  # the header is in there too
+            struct.pack_into("<4sIII4s", code, at + 0x28, MAGIC, at, rva, size, mark)
     (to / "code.dylib").write_bytes(code)
     for name, out, at, rva, size in files:
         struct.pack_into("<4sIII4s", out, 0x28, MAGIC, at, rva, size, mark)
