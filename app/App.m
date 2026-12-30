@@ -307,7 +307,7 @@ static void tell_memory(void) {
         v.ledger_tag_graphics_footprint >> 20, v.ledger_tag_media_footprint >> 20, v.ledger_tag_network_nonvolatile >> 20, v.internal >> 20, v.compressed >> 20);
 }
 extern void leaks_start(void), sample_threads(void);
-extern bool game_test(void);
+extern bool game_test(void), valve_test(void);
 extern void game_prepare(void);
 extern void controls_start(UIWindow *over);
 extern void valve_load_rest(void), shell_leave_debugger(void);
@@ -347,6 +347,7 @@ static void run(void) {
     void *lib = dlopen(shim.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL);
     if (!lib) { probe_log("FAILED libMacShim %s", dlerror()); return; }
     ((void (*)(void))dlsym(lib, "shim_complete_hidden_classes"))();
+    if (valve_test()) return;
     if (shell_signed()) valve_bundled();
     else if (!valve_open(valve_folder, [own_folder() stringByAppendingPathComponent:@"links"])) { not_loaded(@"Steam's files are missing."); return; }
     const char *libs[] = {"crashhandler", "libtier0_s", "libvstdlib_s", "libaudio", "filesystem_stdio", "steamclient", "libvideo", "vgui2_s", "chromehtml", "steamui"};

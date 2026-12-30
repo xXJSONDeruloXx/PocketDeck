@@ -248,8 +248,8 @@ static void missing(uint32_t w) {
     say(line);
 }
 static void set(Cell *c, const void *piece, uint64_t number) {
-    std::atomic_ref(c->number).store(number, std::memory_order_relaxed);
-    std::atomic_ref(c->piece).store(piece, std::memory_order_release);
+    __atomic_store_n(&c->number, number, __ATOMIC_RELAXED);
+    __atomic_store_n(&c->piece, piece, __ATOMIC_RELEASE);
 }
 void changed(const void *at, size_t size) {
     const uint64_t begin = uint64_t(at) & ~3ull, stop = uint64_t(at) + size;
@@ -415,7 +415,7 @@ struct Plan {
 static bool chain(Cell *c) {
     const uint64_t pc = codeOf(c);
     const auto *at = reinterpret_cast<const uint32_t *>(pc);
-    const uint32_t w = std::atomic_ref(*const_cast<uint32_t *>(at)).load();
+    const uint32_t w = __atomic_load_n(at, __ATOMIC_SEQ_CST);
     const Plan p(w, pc);
     if (!p.good) return false;
     std::lock_guard g(memory);
@@ -429,7 +429,7 @@ static bool chain(Cell *c) {
     std::atomic_thread_fence(std::memory_order_seq_cst);
     const void *begin = kindsAt + helpers[Plan::Begin];
     set(c, begin, uint64_t(to));
-    if (std::atomic_ref(*const_cast<uint32_t *>(at)).load() != w) changed(at, 4); // another thread has just replaced it
+    if (__atomic_load_n(at, __ATOMIC_SEQ_CST) != w) changed(at, 4); // another thread has just replaced it
     chainsMade++;
     return true;
 }

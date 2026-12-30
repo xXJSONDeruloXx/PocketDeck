@@ -183,11 +183,22 @@ static Image *map(const char *path) {
     return image;
 }
 
+#ifdef PIECES_APP
+extern "C" bool valve_renamed(const char *file, const char *name, char *renamed); // ValveLoad.m: which system functions the app answers itself
+#endif
 static uint64_t import(Image *image, const char *name, int ordinal, bool weak) {
     if (const auto it = own.find(name); it != own.end()) return uint64_t(it->second);
     uint64_t at = 0;
+#ifdef PIECES_APP
+    if (char other[256]; valve_renamed(image->name.c_str(), name, other)) {
+        if (!(at = uint64_t(dlsym(RTLD_DEFAULT, other + 1)))) fprintf(stderr, "%s: the app has no %s\n", image->name.c_str(), other);
+        return gate(name, at);
+    }
+#endif
     if (ordinal > 0 && ordinal <= int(image->libraries.size())) {
-        const char *from = image->libraries[ordinal - 1].c_str();
+        std::string path = image->libraries[ordinal - 1];
+        if (const size_t v = path.find(".framework/Versions/"); v != std::string::npos) path = path.substr(0, v + 11) + leaf(path.c_str()); // as an iPhone has them
+        const char *from = path.c_str();
         if (Image *i = imageNamed(from)) at = exported(i, name);
         else {
             static std::map<std::string, void *> opened;
@@ -200,6 +211,9 @@ static uint64_t import(Image *image, const char *name, int ordinal, bool weak) {
     if (!at) at = anywhere(name);
     at = gate(name, at);
     if (!at && !weak && absent.insert(name).second) fprintf(stderr, "%s: nothing has %s\n", image->name.c_str(), name);
+#ifdef PIECES_APP
+    if (!at && !weak) at = uint64_t(dlsym(RTLD_DEFAULT, "Zabsorb"));
+#endif
     return at;
 }
 static void bind(Image *image) {
@@ -322,6 +336,10 @@ static void fault(int number, siginfo_t *info, void *context) {
 int test(int argc, char **argv);
 uint64_t valve_symbol(const char *library, const char *name) { Image *i = imageNamed(library); return i ? way(exported(i, name)) : 0; }
 
+#ifdef PIECES_APP
+#define main valve_main
+extern "C"
+#endif
 int main(int argc, char **argv, char **env) {
     for (pthread_key_t k = 0, made[512], n = 0;;) { // ours have places that the pieces know
         if (pthread_key_create(&k, nullptr) || k > 502) { fprintf(stderr, "no place for our thread variables: %lu\n", k); return 1; }

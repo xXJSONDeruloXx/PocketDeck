@@ -43,6 +43,13 @@ static bool is_owned(const char *file, const char *name) {
         (strstr(owned, want) || (for_game && strstr(owned_by_game, want)) || (strstr(file, "Chromium") && strstr(owned_by_browser, want)));
 }
 
+// The name in this app of a system function that Valve's library `file` imports, if the app answers it
+bool valve_renamed(const char *file, const char *name, char *renamed) {
+    bool ours = is_owned(file, name);
+    if (ours || takes_name(file, name)) snprintf(renamed, 256, "_%c%s", ours ? 'Z' : 'Y', name + 2);
+    return ours || takes_name(file, name);
+}
+
 static NSMutableDictionary<NSString *, NSString *> *names;  // Valve's file name -> the name it is loaded under
 static NSMutableSet<NSString *> *promised;                  // exported by one of Valve's own libraries, some not loaded yet
 
@@ -51,8 +58,7 @@ typedef struct { Library list[128]; int count, moved, missing; const char *file;
 
 // Where an import is to be looked up: its own library if that has it, otherwise any loaded one. NULL name: keep the given one.
 static int choose(Imports *im, const char *name, int ordinal, bool weak, char *renamed) {
-    if (is_owned(im->file, name)) { snprintf(renamed, 256, "_Z%s", name + 2); im->moved++; return FLAT; }
-    if (takes_name(im->file, name)) { snprintf(renamed, 256, "_Y%s", name + 2); im->moved++; return FLAT; }
+    if (valve_renamed(im->file, name, renamed)) { im->moved++; return FLAT; }
     if (ordinal < 1 || ordinal > im->count) return ordinal;
     Library *l = &im->list[ordinal - 1];
     if (l->ours || (l->handle && dlsym(l->handle, name + 1))) return ordinal;
@@ -339,4 +345,31 @@ bool valve_stage(NSString *folder, NSString *out) {
     }
     [fm removeItemAtPath:work error:nil];
     return [folder.lastPathComponent writeToFile:[out stringByAppendingPathComponent:@"steam-build.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+
+// Development only: Documents/pieces.txt runs Valve's untouched client from pieces (pieces/mac) as a server without an account, in an empty home folder
+bool valve_test(void) {
+    extern int valve_main(int, char **, char **) __attribute__((weak));
+    extern char **environ;
+    NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0];
+    NSString *text = [NSString stringWithContentsOfFile:[documents stringByAppendingPathComponent:@"pieces.txt"] encoding:NSUTF8StringEncoding error:nil];
+    if (!text || !valve_main) return false;
+    NSString *home = [NSTemporaryDirectory() stringByAppendingPathComponent:@"pieces-home"];
+    NSString *steam = [home stringByAppendingPathComponent:@"Library/Application Support/Steam"];
+    [NSFileManager.defaultManager createDirectoryAtPath:steam withIntermediateDirectories:YES attributes:nil error:nil];
+    setenv("HOME", home.fileSystemRepresentation, 1);
+    setenv("CFFIXED_USER_HOME", home.fileSystemRepresentation, 1);
+    setenv("STEAM_BASE_FOLDER", steam.fileSystemRepresentation, 1);
+    chdir(home.fileSystemRepresentation);
+    NSMutableArray<NSString *> *words = [@[@"steam"] mutableCopy];
+    for (NSString *s in [text componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet])
+        if ([s hasSuffix:@".dylib"]) [words addObject:[documents stringByAppendingFormat:@"/valve/%@", s]];
+        else if ([s containsString:@"="]) putenv(strdup(s.UTF8String));
+        else if (s.length) [words addObject:s];
+    char *argv[words.count + 1];
+    int n = 0;
+    for (NSString *s in words) argv[n++] = strdup(s.fileSystemRepresentation);
+    argv[n] = NULL;
+    valve_main(n, argv, environ);
+    return true;
 }
