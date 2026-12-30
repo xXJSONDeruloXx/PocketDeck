@@ -28,7 +28,7 @@ void pieces_other(void *cell);
 
 namespace pieces {
 struct Cell { const void *piece; uint64_t number; };
-constexpr unsigned kArenaBits = 28; // ARENA_BITS in gen.py
+constexpr unsigned kArenaBits = 27; // ARENA_BITS in gen.py
 constexpr uint64_t kArena = 1ull << kArenaBits;
 constexpr unsigned kLongest = 6;
 constexpr uint64_t kPage = 4096;
@@ -131,7 +131,7 @@ static uint64_t reserve(size_t size, size_t align) {
 
 // Memory for the chains below. They stay, since a thread may be in one.
 static uint64_t chains, chainsUsed, chainsReady;
-constexpr uint64_t kChains = 1ull << 28;
+constexpr uint64_t kChains = 1ull << 27;
 
 bool start(bool is64) {
     const uint32_t *t;
