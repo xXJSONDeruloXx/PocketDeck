@@ -441,7 +441,10 @@ change(A + "Module.S", [
     ("  ldr w11, [x17, x16, lsl #2]\n  add x11, x11, x9\n", "  ldr w17, [x17, x16, lsl #2]\n  cbz w17, end\n  add x11, x17, x9\n"),
     # GetProcAddress gives the x64 stub of a function, the same bytes in every file: mov rax,rsp; mov [rax+32],rbx; push rbp; pop rbp; jmp <ARM code>
     ("end:\n  ret\n", "end:\n  ldr x16, [x11]\n  movz x17, #0x8b48\n  movk x17, #0x48c4, lsl #16\n  movk x17, #0x5889, lsl #32\n  movk x17, #0x5520, lsl #48\n"
-     "  cmp x16, x17\n  b.ne 1f\n  ldursw x16, [x11, #10]\n  add x11, x11, x16\n  add x11, x11, #14\n1:\n  ret\n"),
+     "  cmp x16, x17\n  b.ne 1f\n  ldursw x16, [x11, #10]\n  add x11, x11, x16\n  add x11, x11, #14\n  b \"CheckCall\"\n"
+     # which may be a jump to another file: jmp [rip+n], and two zeros
+     "1:\n  lsr x17, x16, #48\n  cbnz x17, 2f\n  movz x17, #0x25ff\n  cmp w17, w16, uxth\n  b.ne 2f\n  ldursw x16, [x11, #2]\n  add x11, x11, x16\n"
+     "  ldur x11, [x11, #6]\n  b \"CheckCall\"\n2:\n  ret\n"),
 ])
 change(A + "Module.cpp", [
     ('#include "Windows/Common/SHMStats.h"\n', '#include "Windows/Common/SHMStats.h"\n#include "Interface/Core/Pieces/pieces.h"\n'),

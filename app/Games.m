@@ -90,13 +90,26 @@ static void link_files(NSString *from, NSString *to, NSArray *kinds) {
     }
 }
 static void link_proton(NSString *proton, NSString *prefix) {
+    NSFileManager *fm = NSFileManager.defaultManager;
     NSString *files = [proton.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"files"], *to = [prefix stringByAppendingPathComponent:@"drive_c/windows"];
     for (NSString *from in @[@"share/fonts", @"share/wine/fonts"])
         link_files([files stringByAppendingPathComponent:from], [to stringByAppendingPathComponent:@"Fonts"], @[@"ttf", @"ttc", @"otf", @"fon"]);
     link_files([files stringByAppendingPathComponent:@"lib/wine/icu/aarch64-windows"], [to stringByAppendingPathComponent:@"system32"], @[@"dll"]);
     link_files([files stringByAppendingPathComponent:@"lib/wine/icu/i386-windows"], [to stringByAppendingPathComponent:@"syswow64"], @[@"dll"]);
+    // The side-by-side folder holds copies, whose code is not signed
+    NSString *sides = [to stringByAppendingPathComponent:@"winsxs"], *system = [to stringByAppendingPathComponent:@"system32"];
+    for (NSString *side in shell_signed() ? [fm contentsOfDirectoryAtPath:sides error:nil] : nil) {
+        if (![side hasPrefix:@"arm64"] && ![side hasPrefix:@"amd64"]) continue;
+        NSString *here = [sides stringByAppendingPathComponent:side];
+        for (NSString *f in [fm contentsOfDirectoryAtPath:here error:nil]) {
+            NSString *at = [here stringByAppendingPathComponent:f];
+            NSString *name = [side containsString:@"common-controls"] && [f isEqual:@"comctl32.dll"] ? @"comctl32_v6.dll" : f;
+            if (![f.pathExtension isEqual:@"dll"] || [fm destinationOfSymbolicLinkAtPath:at error:nil] || ![fm fileExistsAtPath:[system stringByAppendingPathComponent:name]]) continue;
+            [fm removeItemAtPath:at error:nil];
+            [fm createSymbolicLinkAtPath:at withDestinationPath:[@"../../system32" stringByAppendingPathComponent:name] error:nil];
+        }
+    }
     // Proton's Mono, for .NET programs, where Madeira looks for one
-    NSFileManager *fm = NSFileManager.defaultManager;
     NSString *monos = [files stringByAppendingPathComponent:@"share/wine/mono"], *here = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"WineMono"];
     for (NSString *n in [fm contentsOfDirectoryAtPath:monos error:nil]) {
         if (![n hasPrefix:@"wine-mono-"]) continue;

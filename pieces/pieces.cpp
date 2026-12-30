@@ -134,6 +134,13 @@ static bool commit(uint64_t at, size_t size) {
 }
 static uint64_t reserve(size_t size, size_t align) {
 #ifdef _WIN32
+    if (position != 29) { // FEX's own 4 GB hold every thread of all the programs: a game with its launcher fills them. Above are the browser's, which Steam lends.
+        MEM_ADDRESS_REQUIREMENTS in {reinterpret_cast<void *>(0x7400000000), reinterpret_cast<void *>(0x7bffffffff), align};
+        MEM_EXTENDED_PARAMETER with {};
+        with.Type = MemExtendedParameterAddressRequirements;
+        with.Pointer = &in;
+        if (void *p = ::VirtualAlloc2(nullptr, nullptr, size, MEM_RESERVE, PAGE_READWRITE, &with, 1)) return uint64_t(p);
+    }
     const uint64_t at = uint64_t(FEXCore::Allocator::VirtualAlloc(size + align, false, false)); // where no program of Windows has its own
     return at ? (at + align - 1) & ~uint64_t(align - 1) : 0;
 #else
