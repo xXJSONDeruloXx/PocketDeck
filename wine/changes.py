@@ -1929,6 +1929,17 @@ swap("build/ntdll-unix/signal_arm64_ios.c", [
     status = NtCurrentTeb()->Instrumentation[2] ? STATUS_SUCCESS : send_debug_event( rec, context, TRUE, TRUE );
 """),
 ])
+# Mono's own changes to its code were written with the lock for changed code held. Where that page is write-protected the write faults, and the handler wants
+# the lock of the list of threads, which a thread that unmaps a file has while it waits for the first: Bug Fables stood still. The write needs no lock:
+# what is translated meanwhile from the old bytes is done before the call below gets the lock, and removed by it.
+swap("FEX/FEXCore/Source/Interface/Core/Core.cpp", [
+    ("""    auto lk = GuardSignalDeferringSection(CTX->CodeInvalidationMutex, Thread);
+
+    // Guest window: `Address` is a guest address (InvalidateGuestCodeRange below is keyed on it),
+""",
+     """    // Guest window: `Address` is a guest address (InvalidateGuestCodeRange below is keyed on it; no lock here, the store may fault),
+"""),
+])
 # A program that starts itself again (Metal Gear Solid V's guard, which debugs the copy) reads the copy at addresses of its own image: Windows loads an image
 # at the same base in both, which one address space cannot, so it read itself. Those addresses are moved to where the other one has the image.
 swap("build/ntdll-unix/virtual_ios.c", [
