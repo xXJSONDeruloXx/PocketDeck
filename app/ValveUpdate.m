@@ -313,6 +313,23 @@ NSString *valve_local(NSString *steam, bool prepare) {
     in_use = version;
     return at(version, @"");
 }
+// For the storage page: what the next start uses, and what it does not. Nothing is spare while an update may be running, and until the one in use has
+// worked, neither is the last one that did.
+NSArray<NSString *> *valve_now(void) {
+    set_base();
+    NSString *use = choose();
+    return use ? @[at(use, @"")] : @[];
+}
+NSArray<NSString *> *valve_spare(void) {
+    set_base();
+    NSString *use = choose();
+    NSMutableArray *a = [NSMutableArray new];
+    NSString *worked = nil;
+    for (NSString *v in versions()) if (!worked && has(v, @"good")) worked = v;
+    for (NSString *v in use && !in_use ? [FM contentsOfDirectoryAtPath:base error:nil] : nil)
+        if (v.longLongValue && ![v isEqual:use] && !(worked && !has(use, @"good") && [v isEqual:worked]) && ![v isEqual:pinned_version()]) [a addObject:at(v, @"")];
+    return a;
+}
 void valve_forget(void) { set_base(); [FM removeItemAtPath:base error:nil]; base = nil; }
 bool valve_download(Tell tell) { set_base(); return update(tell); }
 // The folder with Valve's packages to start from, with the shared ones put into Steam's folder; nil if that failed. Later it looks for an update.

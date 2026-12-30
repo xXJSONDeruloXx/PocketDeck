@@ -3,6 +3,7 @@
 !/.gitignore
 !/.gitattributes
 !/.github/
+!/.gitlab-ci.yml
 !/LICENSE
 !/NOTICE.md
 !/README.md
