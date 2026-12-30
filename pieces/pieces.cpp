@@ -152,6 +152,7 @@ static uint64_t reserve(size_t size, size_t align) {
 // Memory for the chains below. They stay, since a thread may be in one.
 static uint64_t chains, chainsUsed, chainsReady;
 constexpr uint64_t kChains = 1ull << 27;
+constexpr unsigned kBacks = 1 + 1 + 7 + 7 * 33 + 49 + 7 * 31 + 49 + 7 + 13 * 32 + 13 * 13 + 13 * 32 + 13 * 13; // Plan::Back
 
 bool start(bool is64) {
     const uint32_t *t;
@@ -180,6 +181,12 @@ bool start(bool is64) {
     if (!cells || !chains) return false;
     pieces_shift = cells - arena * 4;
     pieces_arena = arena;
+    if (commit(chains, 1 << 20)) { // for sample_threads in the app's Leaks.m
+        const uint64_t about[] = {0x7365636569702121, arena, pieces_shift, uint64_t(first), uint64_t(other), uint64_t(kindsAt), uint64_t(kindsEnd), uint64_t(kindsAt + helpers[kBacks]), position};
+        memcpy(reinterpret_cast<void *>(chains), about, sizeof about);
+        chainsReady = 1 << 20;
+        chainsUsed = 128;
+    }
     unused[arena] = kArena;
     return true;
 }
@@ -319,6 +326,7 @@ struct Plan {
     // Where kinds.steps() has each
     enum { Begin, Add, Constant, In = Constant + 7, InKept = In + 7 * 33, Out = InKept + 49, OutKept = Out + 7 * 31, OutStack = OutKept + 49,
            InV = OutStack + 7, InKeptV = InV + 13 * 32, OutV = InKeptV + 13 * 13, OutKeptV = OutV + 13 * 32, Back = OutKeptV + 13 * 13 };
+    static_assert(Back == kBacks);
     void add(Do what, unsigned slot, unsigned from, unsigned length, uint32_t offset, uint64_t number = 0) {
         good &= offset != kNone && count < 32;
         if (good) steps[count++] = {what, uint8_t(slot), uint8_t(from), uint8_t(length), offset, number};

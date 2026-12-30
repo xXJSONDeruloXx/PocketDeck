@@ -62,43 +62,79 @@ static void tell(uint32_t from, uint32_t to) {  // what was allocated in this sp
     }
     free(copy);
 }
-// Development only: Documents/sample.txt starts a look at what the busiest threads are doing.
+// Development only: Documents/sample.txt starts ten seconds of looking at the busiest threads, a thousand times a second. Documents/samples.txt then has for
+// each what it was in: FEX's code by its address, with the words there, a chain for a word without a piece (see pieces.cpp), or native code.
+typedef struct { uint64_t magic, arena, shift, first, other, kinds, kindsEnd, backs, position, chains; } Pieces;
+static bool peek(uint64_t at, void *to, size_t n) { vm_size_t got; return !vm_read_overwrite(mach_task_self(), at, n, (vm_address_t)to, &got) && got == n; }
 void sample_threads(void) {
-    enum { MOST = 160, SAMPLES = 60, FRAMES = 14 };
+    enum { MOST = 6, SAMPLES = 8000, PROCESSES = 8 };
+    Pieces with[PROCESSES]; int processes = 0;
+    for (vm_address_t at = 0x7400000000; at < 0x7c00000000 && processes < PROCESSES;) {
+        vm_size_t size; vm_region_basic_info_data_64_t b; mach_msg_type_number_t bn = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t o;
+        if (vm_region_64(mach_task_self(), &at, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&b, &bn, &o)) break;
+        Pieces p;
+        if (b.protection & VM_PROT_READ && peek(at, &p, 72) && p.magic == 0x7365636569702121) { p.chains = at; with[processes++] = p; }
+        at += size;
+    }
     thread_act_array_t all; mach_msg_type_number_t n;
     if (task_threads(mach_task_self(), &all, &n)) return;
-    NSMutableDictionary<NSNumber *, NSCountedSet *> *seen = [NSMutableDictionary new];
-    thread_t me = mach_thread_self();
-    for (int k = 0; k < SAMPLES; k++) {
-        for (mach_msg_type_number_t j = 0; j < n && j < MOST; j++) {
-            thread_basic_info_data_t b; mach_msg_type_number_t bn = THREAD_BASIC_INFO_COUNT;
-            if (all[j] == me || thread_info(all[j], THREAD_BASIC_INFO, (thread_info_t)&b, &bn) || b.cpu_usage < TH_USAGE_SCALE / 12) continue;
-            void *f[FRAMES]; int c = 0;
+    thread_t busy[MOST], me = mach_thread_self(); int usage[MOST] = {0}, count = 0;
+    for (mach_msg_type_number_t j = 0; j < n; j++) {
+        thread_basic_info_data_t b; mach_msg_type_number_t bn = THREAD_BASIC_INFO_COUNT;
+        if (all[j] == me || thread_info(all[j], THREAD_BASIC_INFO, (thread_info_t)&b, &bn) || b.cpu_usage < TH_USAGE_SCALE / 25) continue;
+        if (count == MOST && usage[MOST - 1] >= b.cpu_usage) continue;
+        int k = count < MOST ? count++ : MOST - 1;
+        for (; k && usage[k - 1] < b.cpu_usage; k--) usage[k] = usage[k - 1], busy[k] = busy[k - 1];
+        usage[k] = b.cpu_usage, busy[k] = all[j];
+    }
+    NSMutableArray<NSCountedSet *> *seen = [NSMutableArray new];
+    for (int k = 0; k < count; k++) [seen addObject:[NSCountedSet new]];
+    NSMutableSet<NSNumber *> *lines = [NSMutableSet new];
+    for (int s = 0; s < SAMPLES; s++) {
+        for (int k = 0; k < count; k++) @autoreleasepool {
             arm_thread_state64_t a; mach_msg_type_number_t an = ARM_THREAD_STATE64_COUNT;
-            if (thread_suspend(all[j])) continue;
-            if (!thread_get_state(all[j], ARM_THREAD_STATE64, (thread_state_t)&a, &an)) {
-                f[c++] = (void *)a.__pc; f[c++] = (void *)a.__lr;
-                uintptr_t frame[2]; vm_size_t got; vm_address_t fp = a.__fp;
-                while (c < FRAMES && fp && !vm_read_overwrite(mach_task_self(), fp, 16, (vm_address_t)frame, &got) && frame[1]) { f[c++] = (void *)frame[1]; if (frame[0] <= fp) break; fp = frame[0]; }
+            thread_basic_info_data_t b; mach_msg_type_number_t bn = THREAD_BASIC_INFO_COUNT;
+            if (thread_info(busy[k], THREAD_BASIC_INFO, (thread_info_t)&b, &bn) || b.run_state != TH_STATE_RUNNING) { [seen[k] addObject:@"waits"]; continue; }
+            if (thread_get_state(busy[k], ARM_THREAD_STATE64, (thread_state_t)&a, &an)) continue;
+            uint64_t pc = a.__pc & 0xFFFFFFFFFF, lr = a.__lr & 0xFFFFFFFFFF;
+            NSString *what = nil;
+            for (int i = 0; i < processes && !what; i++) {
+                Pieces *p = &with[i];
+                bool chain = pc >= p->kinds && pc < p->kindsEnd;
+                if (!chain && (pc < p->first || pc >= p->other)) continue;
+                uint64_t cell = p->position == 29 ? a.__fp : a.__x[p->position], cells[2];
+                if (chain && cell - p->chains < 1 << 27)
+                    for (int far = 0; far < 40 && peek(cell, cells, 16); far++, cell += 16)
+                        if (cells[0] >= p->backs && cells[0] < p->kindsEnd) { cell = cells[1] - 16; break; }
+                uint64_t code = (cell - p->shift) / 4;
+                if (code - p->arena >= 1 << 27) continue; // of another process with the same library
+                uint32_t word = 0;
+                if (chain) peek(code, &word, 4);
+                [lines addObject:@(code & ~63ull)];
+                what = chain ? [NSString stringWithFormat:@"chain %08x %llx %llx", word, code, pc - p->kinds] : [NSString stringWithFormat:@"piece %llx %llx", code, pc - p->first];
             }
-            thread_resume(all[j]);
-            if (!seen[@(all[j])]) seen[@(all[j])] = [NSCountedSet new];
-            [seen[@(all[j])] addObject:[NSData dataWithBytes:f length:c * sizeof *f]];
+            if (!what) { char w[300], v[300]; where(w, sizeof w, (void *)pc); where(v, sizeof v, (void *)lr); what = [NSString stringWithFormat:@"native %.120s < %.120s", w, v]; }
+            [seen[k] addObject:what];
         }
-        usleep(23000);
+        usleep(1000);
     }
-    for (NSNumber *t in seen) {
+    NSMutableString *said = [NSMutableString new];
+    for (int i = 0; i < processes; i++) [said appendFormat:@"process %d arena %llx shift %llx\n", i, with[i].arena, with[i].shift];
+    for (int k = 0; k < count; k++) {
         thread_extended_info_data_t e = {0}; mach_msg_type_number_t en = THREAD_EXTENDED_INFO_COUNT;
-        thread_info(t.unsignedIntValue, THREAD_EXTENDED_INFO, (thread_info_t)&e, &en);
-        NSCountedSet *s = seen[t];
-        NSArray *top = [s.allObjects sortedArrayUsingComparator:^(id x, id y) { return [@([s countForObject:y]) compare:@([s countForObject:x])]; }];
-        probe_log("sample: thread %u %s, %lu kinds of stack", t.unsignedIntValue, e.pth_name, (unsigned long)top.count);
-        for (NSUInteger i = 0; i < top.count && i < 4; i++) {
-            const void *const *f = [top[i] bytes]; char line[1500]; int k = 0;
-            for (NSUInteger q = 0; q < [top[i] length] / 8 && k < 1300; q++) { char w[300]; where(w, sizeof w, (void *)((uintptr_t)f[q] & 0xFFFFFFFFF)); k += snprintf(line + k, sizeof line - k, " < %.110s", w); }
-            probe_log("sample: %lux%s", (unsigned long)[s countForObject:top[i]], line);
-        }
+        thread_info(busy[k], THREAD_EXTENDED_INFO, (thread_info_t)&e, &en);
+        [said appendFormat:@"thread %u %d%% %s\n", busy[k], usage[k] * 100 / TH_USAGE_SCALE, e.pth_name];
+        for (NSString *what in seen[k]) [said appendFormat:@"%lu %@\n", (unsigned long)[seen[k] countForObject:what], what];
     }
+    for (NSNumber *l in lines) {
+        uint32_t w[16];
+        if (!peek(l.unsignedLongLongValue, w, 64)) continue;
+        [said appendFormat:@"line %llx", l.unsignedLongLongValue];
+        for (int i = 0; i < 16; i++) [said appendFormat:@" %08x", w[i]];
+        [said appendString:@"\n"];
+    }
+    [said writeToFile:[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/samples.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    probe_log("sample: %d threads, %d processes with pieces", count, processes);
     for (mach_msg_type_number_t j = 0; j < n; j++) mach_port_deallocate(mach_task_self(), all[j]);
     vm_deallocate(mach_task_self(), (vm_address_t)all, n * sizeof *all);
 }
