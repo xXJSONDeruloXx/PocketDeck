@@ -3,6 +3,7 @@
 LOCAL_SIGNED_STEAM: a folder of tools/prepare_steam.py. Its files are Valve's, so such a package is for one's own phone only."""
 import os
 import plistlib
+import re
 import sys
 import zipfile
 
@@ -18,6 +19,14 @@ files += [os.path.join(app, "..", n) for n in ("LICENSE", "NOTICE.md")]
 steam = os.environ.get("LOCAL_SIGNED_STEAM")
 if steam and os.environ.get("CI"):
     raise SystemExit("Steam's libraries are for personal builds only")
+if steam:  # the app and these libraries have to agree on the names of what the app answers, or Steam never starts
+    with open(os.path.join(app, "ValveLoad.m"), encoding="utf-8") as f:
+        owned = "".join(re.findall(r'"([^"]*)"', f.read().split("owned[] =")[1].split(";")[0])).split()
+    with open(os.path.join(steam, "steamclient.dylib"), "rb") as f:
+        client = f.read()
+    old = [n for n in owned if n[0].islower() and b"\0_%s\0" % n.encode() in client and b"_Z%s\0" % n[1:].encode() not in client]
+    if old:
+        raise SystemExit("Steam's libraries were prepared by an older app, prepare them again: " + " ".join(old))
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
     def add(name, data, mode):
         entry = zipfile.ZipInfo("Payload/DroidDeck.app/" + name, (2026, 1, 1, 0, 0, 0))
