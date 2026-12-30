@@ -21,7 +21,7 @@ FRAMEWORKS=(-framework UIKit -framework Foundation -framework CoreFoundation -fr
   -framework IOSurface -framework GameController -framework CoreHaptics -framework AVFAudio -framework AudioToolbox -framework MediaPlayer -framework UniformTypeIdentifiers)
 SHIM=(MacShim MacIpc SdlShim SdlWindows DeckPad SteamInput MacAbsent MacFiles MacDraw MacAudio)   # what a Mac has and an iPhone lacks
 APP=(App CefHost MetalFix ValveLoad Leaks Games Proton Controls Gamescope)
-SHELL_PARTS=(shell Setup OwnGames ValveUpdate Unlock)                                 # the signed program
+SHELL_PARTS=(shell Setup OwnGames Storage ValveUpdate Unlock)                                 # the signed program
 mkdir -p build
 rm -f build/failed
 
@@ -57,7 +57,7 @@ if [ -n "$SDK" ]; then export SDKROOT=$(cd "$SDK" && { pwd -W 2>/dev/null || pwd
 cargo build -q --release --target aarch64-apple-ios --manifest-path unlock/Cargo.toml
 RUST=(build/unlock-ios/aarch64-apple-ios/release/libunlock.a -framework Security -framework SystemConfiguration -Wl,-dead_strip -Wl,-S -Wl,-x)
 "${CC[@]}" "${FLAGS[@]}" -framework Foundation -Wl,-e,_NSExtensionMain -fapplication-extension unlock/helper.m "${RUST[@]}" -o build/UnlockHelper
-"${CC[@]}" "${FLAGS[@]}" "${FRAMEWORKS[@]}" -Wl,-export_dynamic -Wl,-adhoc_codesign $(objects "${SHELL_PARTS[@]}") "${RUST[@]}" -lz -o build/DroidDeck
+"${CC[@]}" "${FLAGS[@]}" "${FRAMEWORKS[@]}" -framework Network -Wl,-export_dynamic -Wl,-adhoc_codesign $(objects "${SHELL_PARTS[@]}") "${RUST[@]}" -lz -o build/DroidDeck
 # Tools that install the app ask Apple for the rights that they find here. iloader gives this one by itself.
 if command -v codesign >/dev/null; then codesign -f -s - --entitlements app/DroidDeck.entitlements build/DroidDeck
 else $PY app/sign.py build/DroidDeck DroidDeck app/DroidDeck.entitlements; fi
