@@ -113,17 +113,6 @@ _valve_longjmp:
     csinc w0, w1, wzr, ne
     ret
 
-// valve_call(at, x0, x1, x2, x3, x4)
-.globl _valve_call
-.p2align 4
-_valve_call:
-    mov x17, x0
-    mov x0, x1
-    mov x1, x2
-    mov x2, x3
-    mov x3, x4
-    mov x4, x5
-    b _valve_enter
 
 // A thread variable's address: only x0, x16 and x17 may change
 .globl _valve_variable
@@ -254,3 +243,56 @@ _valve_same:
     ldp d14, d15, [sp, #144]
     ldp x29, x30, [sp], #176
     ret
+
+// The signed ways in. valve_ways[n] is what Apple's code gets for a function of the program, whose place is in valve_targets[n].
+.globl _valve_ways, _valve_gates
+.p2align 14
+_valve_ways:
+.rept 32768
+    adr x17, .
+    b 10f
+.endr
+10: adrp x16, _valve_ways@PAGE
+    sub x17, x17, x16
+    adrp x16, _valve_targets@PAGE
+    ldr x17, [x16, x17]
+    b _valve_enter
+
+// And what the program gets for a function of Apple's that takes one of its own: valve_gate changes the arguments first
+.p2align 14
+_valve_gates:
+.rept 4096
+    adr x17, .
+    b 11f
+.endr
+11: stp x29, x30, [sp, #-240]!
+    mov x29, sp
+    stp x0, x1, [sp, #16]
+    stp x2, x3, [sp, #32]
+    stp x4, x5, [sp, #48]
+    stp x6, x7, [sp, #64]
+    stp x8, x17, [sp, #80]
+    stp q0, q1, [sp, #96]
+    stp q2, q3, [sp, #128]
+    stp q4, q5, [sp, #160]
+    stp q6, q7, [sp, #192]
+    adrp x0, _valve_gates@PAGE
+    sub x0, x17, x0
+    lsr x0, x0, #3
+    add x1, sp, #16
+    bl _valve_gate
+    mov x16, x0
+    ldp x0, x1, [sp, #16]
+    ldp x2, x3, [sp, #32]
+    ldp x4, x5, [sp, #48]
+    ldp x6, x7, [sp, #64]
+    ldr x8, [sp, #80]
+    ldp q0, q1, [sp, #96]
+    ldp q2, q3, [sp, #128]
+    ldp q4, q5, [sp, #160]
+    ldp q6, q7, [sp, #192]
+    ldp x29, x30, [sp], #240
+    br x16
+
+.globl _valve_targets
+.zerofill __DATA,__bss,_valve_targets,262144,14

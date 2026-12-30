@@ -1,5 +1,5 @@
 // Loads Valve's Mac libraries as data and runs them from pieces, on a Mac. A callback that Apple's code makes into them ends in a fault here
-// (their memory is never executable), which is logged with who called and then goes in by valve_enter.
+// (their memory is never executable) unless it came by a signed way in (ways.h). VALVE_LOOSE=1 lets it in all the same and lists who called.
 #include "pieces.h"
 #include <cstdarg>
 #include <cstdio>
@@ -27,7 +27,7 @@
 extern "C" {
 void valve_enter();
 void valve_back();
-uint64_t valve_call(uint64_t at, ...);
+
 uint64_t valve_call5(uint64_t at, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) __asm("_valve_call");
 void valve_variable();
 int valve_setjmp(void *);
@@ -36,6 +36,9 @@ uint64_t valve_thread();
 uint64_t valve_variables(uint64_t key);
 }
 
+#include "ways.h"
+
+uint64_t valve_call5(uint64_t at, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e) { return reinterpret_cast<uint64_t (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t)>(way(at))(a, b, c, d, e); }
 static double now() { timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
 
 struct Image {
@@ -108,7 +111,7 @@ static void *ownOpen(const char *path, int mode) {
 }
 static void *ownSym(void *h, const char *name) {
     for (auto *i : images) if (h == i) return reinterpret_cast<void *>(exported(i, (std::string("_") + name).c_str()));
-    return dlsym(h, name);
+    return reinterpret_cast<void *>(gate((std::string("_") + name).c_str(), uint64_t(dlsym(h, name))));
 }
 static int ownClose(void *h) { for (auto *i : images) if (h == i) return 0; return dlclose(h); }
 static int ownAddr(const void *at, Dl_info *info) {
@@ -195,6 +198,7 @@ static uint64_t import(Image *image, const char *name, int ordinal, bool weak) {
         }
     }
     if (!at) at = anywhere(name);
+    at = gate(name, at);
     if (!at && !weak && absent.insert(name).second) fprintf(stderr, "%s: nothing has %s\n", image->name.c_str(), name);
     return at;
 }
@@ -247,6 +251,17 @@ static void prepare(Image *image) {
         for (auto &s : image->sections) if ((s.flags & 255) == S_THREAD_LOCAL_VARIABLES) for (uint64_t i = 0; i < s.size; i += 24) *reinterpret_cast<uint64_t *>(image->base + s.at + i + 8) = image->key;
     }
 }
+static void finish() { // when all are bound
+    uint64_t kinds[3] = {uint64_t(dlsym(RTLD_DEFAULT, "_ZTVN10__cxxabiv117__class_type_infoE")) + 16, uint64_t(dlsym(RTLD_DEFAULT, "_ZTVN10__cxxabiv120__si_class_type_infoE")) + 16,
+                         uint64_t(dlsym(RTLD_DEFAULT, "_ZTVN10__cxxabiv121__vmi_class_type_infoE")) + 16};
+    std::unordered_map<uint64_t, uint64_t> made;
+    for (auto *i : images) for (auto &s : i->sections) {
+        if (s.name == "__const" && s.segment != "__TEXT") virtuals(i->base + s.at, s.size, kinds);
+        if (s.name == "__objc_classlist") classes(reinterpret_cast<Class *>(i->base + s.at), s.size / 8, made);
+    }
+    for (auto *i : images) for (auto &s : i->sections) if (s.name == "__objc_classrefs" || s.name == "__objc_superrefs" || s.name == "__objc_classlist")
+        for (uint64_t k = 0; k < s.size; k += 8) if (auto it = made.find(*reinterpret_cast<uint64_t *>(i->base + s.at + k)); it != made.end()) *reinterpret_cast<uint64_t *>(i->base + s.at + k) = it->second;
+}
 static std::string where(uint64_t at) {
     char text[300];
     Dl_info d;
@@ -278,6 +293,7 @@ static void fault(int number, siginfo_t *info, void *context) {
         const uint64_t at = s.__pc;
         s.__x[17 - 0] = at;
         s.__pc = uint64_t(valve_enter);
+        if (!getenv("VALVE_LOOSE")) { fprintf(stderr, "NO WAY IN: %s called %s\n", who.c_str(), where(at).c_str()); _exit(4); }
         std::lock_guard g(callbacksLock);
         if (!callbacks[who]++) fprintf(stderr, "callback from %s to %s\n", who.c_str(), where(at).c_str());
         return;
@@ -304,7 +320,7 @@ static void fault(int number, siginfo_t *info, void *context) {
 }
 
 int test(int argc, char **argv);
-uint64_t valve_symbol(const char *library, const char *name) { Image *i = imageNamed(library); return i ? exported(i, name) : 0; }
+uint64_t valve_symbol(const char *library, const char *name) { Image *i = imageNamed(library); return i ? way(exported(i, name)) : 0; }
 
 int main(int argc, char **argv, char **env) {
     for (pthread_key_t k = 0, made[512], n = 0;;) { // ours have places that the pieces know
@@ -338,6 +354,7 @@ int main(int argc, char **argv, char **env) {
             pieces::changed(w, 16);
         }
     }
+    finish();
     for (auto *i : images) initialise(i, 1, argv, env);
     const int r = test(argc - n - (n < argc), argv + n + (n < argc));
     rusage u; getrusage(RUSAGE_SELF, &u);
