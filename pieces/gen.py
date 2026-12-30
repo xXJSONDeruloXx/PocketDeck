@@ -17,8 +17,10 @@ import numpy as np
 
 import kinds
 
-REGISTERS = {32: (29, 17), 64: (23, 24), "ec": (24, 17)}  # position, scratch; also in pieces.cpp and Arm64Emitter.cpp. ec: 64-bit programs, with the registers of ARM64EC
+REGISTERS = {32: (29, 17), 64: (23, 24), "ec": (24, 17), "mac": (28, 17)}  # position, scratch; also in pieces.cpp and Arm64Emitter.cpp. ec: 64-bit programs, with the registers of ARM64EC
 LONGEST = 6
+OWN = {}  # "mac" is code that nobody made for this: it has a use for these two as well. What they hold for it is in the thread's own memory, at these places.
+SLOTS = {17: 4000, 28: 4008}
 COND = "eq ne hs lo mi pl vs vc hi ls ge lt gt le al nv".split()
 
 
@@ -120,15 +122,52 @@ def shift(r):
     return [" adrp x%d, SYM(pieces_shift)" % r, " ldr x%d, [x%d, OFF(pieces_shift)]" % (r, r)]
 
 
+def load(d, r):
+    """What the program has in one of ours"""
+    return [" mrs x%d, tpidrro_el0" % d, " and x%d, x%d, #0xfffffffffffffff8" % (d, d), " ldr x%d, [x%d, #%d]" % (d, d, OWN[r])]
+
+
+def own_control(k, at, ip, t):
+    """control() for "mac", where that differs: with a register of ours, or on to native code. None: it does not."""
+    go = [" ldr x%d, [x%d, #%d]!" % (t, ip, at + 16), " br x%d" % t]
+    jump = [" ldr x%d, [x%d, #%d]" % (ip, ip, at + 8), " ldr x%d, [x%d]" % (t, ip), " br x%d" % t]
+    here = [" ldr x%d, [x%d]" % (t, ip), " br x%d" % t]
+    to = lambda: shift(t) + [" add x%d, x%d, x%d, lsl #2" % (ip, t, ip)] + here
+    # Native code that was jumped to returns to where the program would have: that may be native itself, when it was called from there.
+    after = [" mov x%d, x30" % ip, " adr x30, 2f"], ["2:"] + native(t, ip, "3f") + to() + ["3: ret x%d" % ip]
+    if k & 0x7c000000 == 0x34000000 and k & 31 in OWN:
+        test = control(k & ~31 | t, at, ip, t)
+        return load(t, k & 31) + test
+    if k & 0xff9ffc1f != 0xd61f0000 or k >> 21 & 3 > 2:
+        return None
+    r, kind = k >> 5 & 31, k >> 21 & 3
+    if r not in OWN:
+        if kind or r == 30:
+            return None if r != 30 or kind else control(0xd65f0000 | r << 5, at, ip, t)
+        return native(t, r, "1f") + shift(ip) + [" add x%d, x%d, x%d, lsl #2" % (ip, ip, r)] + here + ["1:"] + after[0] + [" br x%d" % r] + after[1]
+    if kind == 1:
+        return ([" mov x30, x%d" % ip] + load(ip, r) + native(t, ip, "1f") + shift(t) +
+                [" sub x30, x30, x%d" % t, " lsr x30, x30, #2", " add x30, x30, #%d" % (at // 4 + 4), " add x%d, x%d, x%d, lsl #2" % (ip, t, ip)] + here +
+                ["1: mov x%d, x%d" % (t, ip), " mov x%d, x30" % ip, " blr x%d" % t] + go)
+    out = load(ip, r) + native(t, ip, "1f") + to()
+    if kind == 2:
+        return out + ["1: ret x%d" % ip]
+    return out + ["1: mov x%d, x%d" % (t, ip)] + after[0] + [" br x%d" % t] + after[1]
+
+
 def control(k, at, ip, t, out=None):
     """How the piece ends for a jump, at cells after its first one. out: a label for the jump, when the piece goes on where it is not taken."""
     go = [" ldr x%d, [x%d, #%d]!" % (t, ip, at + 16), " br x%d" % t]
     jump = [" ldr x%d, [x%d, #%d]" % (ip, ip, at + 8), " ldr x%d, [x%d]" % (t, ip), " br x%d" % t]
     here = [" ldr x%d, [x%d]" % (t, ip), " br x%d" % t]
     if out:
-        line = control(k, at, ip, t)[0]
-        assert line[-2:] == "1f"
-        return [line[:-2] + "%df" % out], ["%d:" % out] + jump
+        lines = control(k, at, ip, t)
+        n = next(i for i, line in enumerate(lines) if line[-2:] == "1f")
+        return lines[:n] + [lines[n][:-2] + "%df" % out], ["%d:" % out] + jump
+    if OWN and k & 31 != t:
+        lines = own_control(k, at, ip, t)
+        if lines:
+            return lines
     if k & 0xfc000000 == 0x14000000:
         return jump
     if k & 0xfc000000 == 0x94000000:
@@ -172,7 +211,7 @@ def hashed(rows):
 def common(bits):
     """Jumps, and what every program has: all of them are here, so that only plain instructions can be missing."""
     ip, t = REGISTERS[bits]
-    regs = [r for r in range(32) if r not in (ip, t) and not (IOS and r == 18)]
+    regs = [r for r in range(32) if (r not in (ip, t) or r in OWN) and not (IOS and r == 18)]
     yield 0x14000000
     yield 0x94000000
     for c in range(16):
@@ -183,6 +222,10 @@ def common(bits):
         for bit in range(64):
             for op in (0x36000000, 0x37000000):
                 yield op | bit >> 5 << 31 | (bit & 31) << 19 | r
+        if r in OWN:
+            for k in (0xd61f0000, 0xd63f0000, 0xd65f0000):
+                yield k | r << 5
+            continue
         for k in (0xd53b4200, 0xd51b4200, 0xd53b4400, 0xd51b4400, 0xd53b4420, 0xd51b4420, 0xd53bd040, 0xd53bd060):  # nzcv, fpcr, fpsr, the thread's own
             yield k | r
         if r != 31:
@@ -238,8 +281,10 @@ def main():
     tables = []
     for arg in sys.argv[4 if IOS else 3:]:
         bits, files = arg.split("=")
-        bits = bits if bits == "ec" else int(bits)
+        bits = int(bits) if bits.isdigit() else bits
         ip, t = REGISTERS[bits]
+        OWN.clear()
+        OWN.update(SLOTS if bits == "mac" else {})
         words = np.concatenate([part for f in files.split(",") for part in (np.fromfile(f, "<u4", count=os.path.getsize(f) // 4), np.zeros(1, "<u4"))])
         different, where = np.unique(words, return_inverse=True)
         different = different.tolist()
@@ -262,6 +307,9 @@ def main():
                 code = control(k, 0, ip, t) if is_control(k) else body(k, 0, ip, t)
                 if code is not None:
                     single[k] = code
+        if OWN:  # the slower way knows where theirs is
+            for k in [k for k in single if not is_control(k) and re.search(r"\b[xw](17|28)\b", next(A64.disasm_lite(struct.pack("<I", k), 0), " " * 4)[3])]:
+                del single[k]
         ids = {k: i + 1 for i, k in enumerate(single)}
         # Sequences: what they save is how often they occur times the jumps they do without. Only a jump that is not always taken may be before the end.
         run = np.array([ids.get(k, 0) for k in keys], "u4")[where]
@@ -306,11 +354,12 @@ def main():
         pieces = size
         # What gives a word without a piece its own, the way in, and the way back to a cell
         # A thread that comes from a Windows program may have its stack 8 bytes off, which no access through sp allows.
-        save = [" sub x%d, sp, #0xb40" % t, " and x%d, x%d, #~15" % (t, t), " str x0, [x%d]" % t, " mov x0, sp", " mov sp, x%d" % t, " str x0, [sp, #0xb30]", " str x1, [sp, #8]"]
+        kept = "0x310" if OWN else "0xb30"  # Mac code has something of its own right below the stack pointer
+        save = [" sub x%d, sp, #0xb40" % t, " and x%d, x%d, #~15" % (t, t), " str x0, [x%d]" % t, " mov x0, sp", " mov sp, x%d" % t, " str x0, [sp, #%s]" % kept, " str x1, [sp, #8]"]
         save += [" stp x%d, x%d, [sp, #%d]" % (r, r + 1, 8 * r) for r in range(2, 30, 2)] + [" str x30, [sp, #240]"]
         save += [" mrs x0, nzcv", " str x0, [sp, #248]"] + [" stp q%d, q%d, [sp, #%d]" % (r, r + 1, 256 + 16 * r) for r in range(0, 32, 2)]
         load = [" ldr x0, [sp, #248]", " msr nzcv, x0"] + [" ldp q%d, q%d, [sp, #%d]" % (r, r + 1, 256 + 16 * r) for r in range(0, 32, 2)]
-        load += [" ldp x%d, x%d, [sp, #%d]" % (r, r + 1, 8 * r) for r in range(0, 30, 2)] + [" ldr x30, [sp, #240]", " ldr x%d, [sp, #0xb30]" % t, " mov sp, x%d" % t]
+        load += [" ldp x%d, x%d, [sp, #%d]" % (r, r + 1, 8 * r) for r in range(0, 30, 2)] + [" ldr x30, [sp, #240]", " ldr x%d, [sp, #%s]" % (t, kept), " mov sp, x%d" % t]
         again = [" ldr x%d, [x%d]" % (t, ip), " br x%d" % t]
         out += [".p2align 4", ".globl NAME(%sother)" % p, "NAME(%sother):" % p] + save + [" mov x0, x%d" % ip, " bl NAME(pieces_other)"] + load + again
         out += [".globl NAME(%sresume)" % p, "NAME(%sresume):" % p] + again
@@ -337,7 +386,7 @@ def main():
         LOOSE.clear()
         LOOSE.update(kept)
         combinations, helpers = sorted(combinations), []
-        for code in kinds.steps(ip, t, combinations, IOS):
+        for code in kinds.steps(ip, t, combinations, IOS, OWN):
             helpers.append(0xffffffff if code is None else size)
             if code:
                 add(code if code[-1][:4] == " br " else code + next_)

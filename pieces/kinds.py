@@ -185,14 +185,16 @@ def used(info, mask):
     return u
 
 
-def steps(ip, t, combinations, ios):
+def steps(ip, t, combinations, ios, slots={}):
     """The pieces around the one for a kind, in the order that pieces.cpp counts on: None where there is none."""
     x, v = lambda i: "[sp, #%d]" % (8 * i), lambda i: "[sp, #%d]" % (64 + 16 * i)
     own = lambda r: r in (ip, t) or ios and r == 18
+    thread = lambda d: [" mrs x%d, tpidrro_el0" % d, " and x%d, x%d, #0xfffffffffffffff8" % (d, d)]
     wide = ip != 29  # A 64-bit program may have its stack 8 bytes off, which no access through sp allows. So what sp was is kept, and an even one used.
+    below = 512 if slots else 16  # Mac code has something of its own in the first 128 bytes there
     if wide:
-        yield [" ldr x%d, [x%d, #8]" % (ip, ip), " mov x%d, sp" % t, " stp x%d, x%d, [x%d, #-16]" % (t, t, t), " sub x%d, x%d, #%d" % (t, t, FRAME), " and x%d, x%d, #~15" % (t, t),
-               " mov sp, x%d" % t, " ldr x%d, [sp, #%d]" % (t, FRAME - 8), " str x%d, %s" % (t, x(7)), " ldr x%d, [x%d]" % (t, ip), " br x%d" % t]
+        yield [" ldr x%d, [x%d, #8]" % (ip, ip), " mov x%d, sp" % t, " stp x%d, x%d, [x%d, #-%d]" % (t, t, t, below), " sub x%d, x%d, #%d" % (t, t, FRAME), " and x%d, x%d, #~15" % (t, t),
+               " mov sp, x%d" % t, " ldr x%d, [sp, #%d]" % (t, FRAME + 8 - below), " str x%d, %s" % (t, x(7)), " ldr x%d, [x%d]" % (t, ip), " br x%d" % t]
     else:
         yield [" ldr x%d, [x%d, #8]" % (ip, ip), " sub sp, sp, #%d" % FRAME, " ldr x%d, [x%d]" % (t, ip), " br x%d" % t]
     yield [" ldr x%d, [x%d, #8]" % (t, ip), " add x12, x12, x%d" % t]
@@ -200,13 +202,13 @@ def steps(ip, t, combinations, ios):
         yield [" str x%d, %s" % (s, x(i)), " ldr x%d, [x%d, #8]" % (s, ip)]
     for i, s in enumerate(XS):
         for r in range(33):
-            yield None if own(r) else [" str x%d, %s" % (s, x(i)), (" ldr x%d, %s" % (s, x(7)) if wide else " add x%d, sp, #%d" % (s, FRAME)) if r == 32 else " mov x%d, %s" % (s, "xzr" if r == 31 else "x%d" % r)]
+            yield [" str x%d, %s" % (s, x(i))] + thread(s) + [" ldr x%d, [x%d, #%d]" % (s, s, slots[r])] if r in slots else None if own(r) else [" str x%d, %s" % (s, x(i)), (" ldr x%d, %s" % (s, x(7)) if wide else " add x%d, sp, #%d" % (s, FRAME)) if r == 32 else " mov x%d, %s" % (s, "xzr" if r == 31 else "x%d" % r)]
     for i, s in enumerate(XS):
         for j in range(7):
             yield [" str x%d, %s" % (s, x(i)), " ldr x%d, %s" % (s, x(j))]
     for s in XS:
         for r in range(31):
-            yield None if own(r) else [" mov x%d, x%d" % (r, s)]
+            yield thread(t) + [" str x%d, [x%d, #%d]" % (s, t, slots[r])] if r in slots else None if own(r) else [" mov x%d, x%d" % (r, s)]
     for s in XS:
         for j in range(7):
             yield [" str x%d, %s" % (s, x(j))]

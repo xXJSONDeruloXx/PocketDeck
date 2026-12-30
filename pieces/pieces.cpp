@@ -17,12 +17,14 @@
 #define LIBRARY(p) \
     extern "C" { extern const uint8_t p##first[], p##end[]; extern const uint32_t p##table[]; \
     extern const uint8_t p##kinds[], p##kindsend[]; void p##other(); void p##resume(); void p##enter(uint64_t, uint64_t, void *); }
-#if defined(ARCHITECTURE_arm64ec) || defined(PIECES_EC_REGISTERS)
+#ifdef PIECES_MAC
+constexpr unsigned kPosition64 = 28;
+#elif defined(ARCHITECTURE_arm64ec) || defined(PIECES_EC_REGISTERS)
 constexpr unsigned kPosition64 = 24;
 #else
 constexpr unsigned kPosition64 = 23;
 #endif
-#if !defined(_WIN32) || !defined(ARCHITECTURE_arm64ec)
+#if !defined(PIECES_MAC) && (!defined(_WIN32) || !defined(ARCHITECTURE_arm64ec))
 #define PIECES_32
 LIBRARY(p32_)
 #endif
@@ -317,6 +319,7 @@ struct Step { Do what; uint8_t slot, from, length; uint32_t offset; uint64_t num
 constexpr unsigned kFrame = 0x510, kFirstV = 7, kNone = ~0u;
 constexpr uint8_t kSlots[] = {8, 9, 12, 13, 4, 5, 20, 8, 9, 10, 11, 12, 13, 14, 15, 4, 5, 6, 7, 20};
 static unsigned kept(unsigned slot) { return slot < kFirstV ? slot * 8 : 64 + (slot - kFirstV) * 16; } // from the stack pointer
+static bool ours(unsigned r) { return position == 28 && (r == 28 || r == 17); } // a Mac program's own, which is in the thread's memory
 static bool wide() { return position != 29; } // the stack pointer of a 64-bit program is kept, see kinds.steps()
 struct Plan {
     Step steps[32];
@@ -339,7 +342,7 @@ struct Plan {
         const int k = slotOf(r, v);
         if (v) { const unsigned s = slot - kFirstV; k >= 0 ? add(kInKept, slot, k, 2, helpers[InKeptV + s * 13 + k - kFirstV]) : add(kIn, slot, r, 2, helpers[InV + s * 32 + r]); }
         else if (k >= 0) add(kInKept, slot, k, 2, helpers[InKept + slot * 7 + k]);
-        else { if (helpers[In + slot * 33 + r] == kNone) r = 31; add(kIn, slot, r, 2, helpers[In + slot * 33 + r]); } // one that the pieces use themselves: FEX saves it, but never has anything in it
+        else { if (helpers[In + slot * 33 + r] == kNone) r = 31; add(kIn, slot, r, ours(r) ? 4 : 2, helpers[In + slot * 33 + r]); } // one that the pieces use themselves: FEX saves it, but never has anything in it
         used |= 1u << slot;
     }
     void out(unsigned slot, unsigned r, bool v) {
@@ -348,7 +351,7 @@ struct Plan {
         const int k = slotOf(r, v);
         if (v) { const unsigned s = slot - kFirstV; k >= 0 ? add(kOutKept, slot, k, 1, helpers[OutKeptV + s * 13 + k - kFirstV]) : add(kOut, slot, r, 1, helpers[OutV + s * 32 + r]); }
         else if (k >= 0) add(kOutKept, slot, k, 1, helpers[OutKept + slot * 7 + k]);
-        else if (helpers[Out + slot * 31 + r] != kNone) add(kOut, slot, r, 1, helpers[Out + slot * 31 + r]);
+        else if (helpers[Out + slot * 31 + r] != kNone) add(kOut, slot, r, ours(r) ? 3 : 1, helpers[Out + slot * 31 + r]);
     }
 
     Plan(uint32_t w, uint64_t pc) {
@@ -452,7 +455,7 @@ static bool leaveChain(const Machine &m) {
     const auto restore = [&](unsigned slot) { slot < kFirstV ? memcpy(&m.x[kSlots[slot]], frame + kept(slot), 8) : memcpy(v + 16 * kSlots[slot], frame + kept(slot), 16); };
     if (now <= word) {
         for (unsigned i = 0; i < now + (now < word && inside); i++) restore(p.steps[i].slot);
-        if (wide()) memcpy(m.sp, frame + kFrame - 8, 8);
+        if (wide()) memcpy(m.sp, frame + kFrame + 8 - (position == 28 ? 512 : 16), 8);
         else *m.sp += kFrame;
         *m.pc = pc;
         return true;
