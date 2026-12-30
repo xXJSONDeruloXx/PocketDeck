@@ -1878,6 +1878,7 @@ swap("build/ntdll-unix/signal_arm64_ios.c", [
 # A trap's address is in the code pool's copy of its module, and was passed on as it was: neither the debugger nor the handlers around it knew it was ntdll's.
 # And the emulator's own traps (how it raises what an x64 program raises) reached a debugger as illegal instructions: Metal Gear Solid V's guard process
 # never saw the program's breakpoint. ntdll tells the debugger instead, once the emulator has made the trap what the program raised, as on Windows.
+# Without the unlock those traps are in the pieces, whose range the emulator keeps in the TEB (fexwasm/wine/patch.py).
 swap("build/ntdll-unix/thread_ios.c", [
     ("""    if (!peb->BeingDebugged) return 0;  /* no debugger present */
 """,
@@ -1915,6 +1916,14 @@ swap("build/ntdll-unix/signal_arm64_ios.c", [
         NtCurrentTeb()->Instrumentation[2] = (void *)(ULONG_PTR)(is_arm64ec() &&
                                              pc - (uint64_t)(uintptr_t)ios_jit_rx_base_global < ios_jit_pool_size_global &&
                                              (!pe || *(const unsigned int *)(uintptr_t)pc == 0xd4395fc0));
+        if (is_arm64ec() && NtCurrentTeb()->ReservedForPerf)
+        {
+            const uint64_t *range = NtCurrentTeb()->ReservedForPerf;
+
+            if ((pc >= range[0] && pc < range[1]) ||
+                (rec->ExceptionCode == STATUS_ILLEGAL_INSTRUCTION && *(const unsigned int *)(uintptr_t)pc == 0xd4395fc0))
+                NtCurrentTeb()->Instrumentation[2] = (void *)1;
+        }
     }
 
     status = NtCurrentTeb()->Instrumentation[2] ? STATUS_SUCCESS : send_debug_event( rec, context, TRUE, TRUE );

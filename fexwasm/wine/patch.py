@@ -473,7 +473,9 @@ change(A + "Module.cpp", [
      "  if (Args->Rec.ExceptionCode == EXCEPTION_ACCESS_VIOLATION && Args->Context.Pc < 0x10000) { // a jump there: Core.cpp\n"
      "    Args->Rec.NumberParameters = 2;\n    Args->Rec.ExceptionInformation[0] = EXCEPTION_EXECUTE_FAULT;\n"
      "    Args->Rec.ExceptionInformation[1] = Args->Context.Pc;\n  }\n"),
-    ("  CPUArea.DispatcherLoopTopEnterEC() = EnterEC;\n", "  CPUArea.DispatcherLoopTopEnterEC() = pieces::enterEc(0, EnterEC);\n"),
+    # ReservedForPerf of the TEB, which nothing else uses: by it Wine tells a trap of the program's from one of native code (signal_arm64_ios.c in wine/changes.py)
+    ("  CPUArea.DispatcherLoopTopEnterEC() = EnterEC;\n", "  CPUArea.DispatcherLoopTopEnterEC() = pieces::enterEc(0, EnterEC);\n"
+     "  if (pieces::active()) {\n    *reinterpret_cast<const uint64_t**>(reinterpret_cast<uintptr_t>(IOSLoadTEB()) + 0x1750) = pieces::range();\n  }\n"),
     ("  CPUArea.DispatcherLoopTopEnterECFillSRA() = EnterECFillSRA;\n", "  CPUArea.DispatcherLoopTopEnterECFillSRA() = pieces::enterEc(1, EnterECFillSRA);\n"),
     ("    Cont = ResetToConsistentStateImpl(CPUArea, Exception, GuestContext, NativeContext);\n",
      "    const pieces::Machine Machine {reinterpret_cast<uint64_t*>(NativeContext->X), reinterpret_cast<uint64_t*>(&NativeContext->Sp),\n"

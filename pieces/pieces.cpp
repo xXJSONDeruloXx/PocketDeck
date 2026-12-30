@@ -190,6 +190,7 @@ bool start(bool is64) {
     return true;
 }
 bool active() { return pieces_arena; }
+const uint64_t *range() { static const uint64_t r[] = {uint64_t(first), uint64_t(kindsEnd)}; return r; }
 bool contains(uint64_t at) { return at - pieces_arena < kArena; }
 
 void *allocate(size_t size) {

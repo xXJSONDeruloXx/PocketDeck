@@ -11,6 +11,7 @@ extern bool dump;                     // say gets FEX's code instead of the word
 void *allocate(size_t size);                 // memory for code, zeroed; nullptr when there is none left
 void release(void *at, size_t size);
 void changed(const void *at, size_t size);   // code there is new
+const uint64_t *range();                     // where the pieces begin and end
 bool contains(uint64_t at);                  // whether it is FEX's code
 void enter(uint64_t code, uint64_t x0, uint64_t x1);
 uint64_t cell(uint64_t code);                // for one's own jump there: position = cell, then to the address in it
