@@ -23,8 +23,7 @@ LIBRARY(p64_)
 #endif
 extern "C" {
 uint64_t pieces_arena, pieces_shift; // read by the pieces
-void pieces_other(pieces::State *s, void *cell);
-void pieces_run(void *block, const void *kind);
+void pieces_other(void *cell);
 }
 
 namespace pieces {
@@ -38,7 +37,7 @@ static const uint8_t *first, *kindsAt, *kindsEnd;
 static void *other, *resume;
 static void (*in)(uint64_t, uint64_t, void *);
 static unsigned position; // the register with it
-static std::atomic<uint64_t> othersRun, wordsSeen, wordsJoined;
+static std::atomic<uint64_t> chainsMade, wordsSeen, wordsJoined;
 
 // From two numbers to a piece. Never changes once built.
 struct Map {
@@ -54,7 +53,8 @@ struct Map {
     }
 };
 static Map singles, sequences, kinds;
-static const uint32_t *marks;
+static const uint32_t *marks, *helpers, *combinations;
+static uint32_t combinationCount;
 static size_t markCount;
 
 static uint64_t ones(unsigned n) { return n >= 64 ? ~0ull : (1ull << n) - 1; }
@@ -129,6 +129,10 @@ static uint64_t reserve(size_t size, size_t align) {
 #endif
 }
 
+// Memory for the chains below. They stay, since a thread may be in one.
+static uint64_t chains, chainsUsed, chainsReady;
+constexpr uint64_t kChains = 1ull << 28;
+
 bool start(bool is64) {
     const uint32_t *t;
 #define TAKE(p) first = p##first, kindsAt = p##kinds, kindsEnd = p##kindsend, t = p##table, other = reinterpret_cast<void *>(p##other), resume = reinterpret_cast<void *>(p##resume), in = p##enter
@@ -140,17 +144,19 @@ bool start(bool is64) {
 #endif
     position = is64 ? 23 : 29;
     if (static_cast<const uint8_t *>(other) - first != t[3] || kindsEnd - kindsAt != t[5]) return false; // gen.py counted wrong
-    const uint32_t *row = t + 6;
+    const uint32_t *row = t + 8;
     singles.size(t[0]);
     for (uint32_t i = 0; i < t[0]; i++, row += 4) singles.add({row[0], 0, row[1] | (row[3] ? 0 : kPlain), row[2]});
     sequences.size(t[1]);
     for (uint32_t i = 0; i < t[1]; i++, row += 4) sequences.add({row[0], row[1], row[2], row[3]});
     kinds.size(t[4]);
     for (uint32_t i = 0; i < t[4]; i++, row += 4) kinds.add({row[0], row[1], row[2], row[3]});
-    marks = row;
+    helpers = row, combinations = helpers + t[6], marks = combinations + t[7];
+    combinationCount = t[7];
     markCount = t[2];
     const uint64_t arena = reserve(kArena, kArena), cells = arena ? reserve(kArena * 4, 1 << 16) : 0;
-    if (!cells) return false;
+    chains = reserve(kChains, 1 << 16);
+    if (!cells || !chains) return false;
     pieces_shift = cells - arena * 4;
     pieces_arena = arena;
     unused[arena] = kArena;
@@ -247,7 +253,6 @@ void changed(const void *at, size_t size) {
             }
             joined += best != found[i];
             if (pc < begin && !best) continue; // may not be code yet
-            if (!best && say && !dump) missing(w[i]);
             set(cellOf(pc), best ? first + (best->offset & ~kPlain) : other, number);
         }
         wordsSeen += n;
@@ -257,17 +262,7 @@ void changed(const void *at, size_t size) {
 
 void enter(uint64_t code, uint64_t x0, uint64_t x1) { in(x0, x1, cellOf(code)); }
 
-// A word without a piece: the one instruction of its kind that there is has registers of its own, which get what is in the word's.
-struct Block {
-    uint64_t x[7]; // two for each of d, n and m, one for a
-    Cell cell;     // with the number
-    uint64_t nzcv;
-    alignas(16) uint8_t v[13][16]; // four for each, one for a
-    State *state;
-    uint64_t pc;
-};
-static_assert(offsetof(Block, cell) == 56 && offsetof(Block, nzcv) == 72 && offsetof(Block, v) == 80);
-static constexpr unsigned kField[] = {0, 5, 16, 10}, kOurs[] = {8, 12, 16, 20};
+static constexpr unsigned kField[] = {0, 5, 16, 10}, kOurs[] = {8, 12, 4, 20};
 static const Map::Entry *kindOf(uint32_t k, unsigned &mask) {
     const bool constant = (k & 0xbe800000) == 0x0c800000 && (k >> 16 & 31) == 31; // by_constant() in kinds.py
     for (mask = 16; mask--;) {
@@ -278,68 +273,169 @@ static const Map::Entry *kindOf(uint32_t k, unsigned &mask) {
     }
     return nullptr;
 }
-static bool run(State *s, uint64_t pc) {
-    Block b;
-    uint32_t w = *reinterpret_cast<const uint32_t *>(pc);
-    if ((w & 0xffc00000) == 0xf9800000 || (w & 0xffe00c00) == 0xf8800000 || (w & 0xffe00c00) == 0xf8a00800) return true; // prefetches
-    // Those that move the base run as the ones that do not.
-    uint64_t step = 0, before = 0;
-    bool moves = false;
-    if ((w & 0x3b200400) == 0x38000400) {
-        moves = true;
-        step = extend(w >> 12 & 511, 9);
-        if (w >> 11 & 1) before = step;
-        w &= ~0x1ffc00u;
-    } else if ((w & 0x3a800000) == 0x28800000) {
-        moves = true;
-        step = uint64_t(extend(w >> 15 & 127, 7)) << (w >> 26 & 1 ? 2 + (w >> 30) : 2 + (w >> 31));
-        if (w >> 24 & 1) before = step;
-        w = (w & ~0x3f8000u & ~0x01800000u) | 0x01000000;
-    } else if ((w & 0x3b800000) == 0x28000000) {
-        w |= 0x01000000; // ldnp, stnp
+
+// A word without a piece gets a chain of them: the one instruction of its kind has registers of its own, whose contents are kept on the stack meanwhile.
+enum Do : uint8_t { kConstant, kIn, kInKept, kWord, kAdd, kOut, kOutKept, kOutStack, kBack };
+struct Step { Do what; uint8_t slot, from, length; uint32_t offset; uint64_t number; }; // slot: 0 to 6 of kinds.XS, then those of kinds.VS. length: instructions until it is done
+constexpr unsigned kFrame = 0x510, kFirstV = 7, kNone = ~0u;
+constexpr uint8_t kSlots[] = {8, 9, 12, 13, 4, 5, 20, 8, 9, 10, 11, 12, 13, 14, 15, 4, 5, 6, 7, 20};
+static unsigned kept(unsigned slot) { return slot < kFirstV ? slot * 8 : 64 + (slot - kFirstV) * 16; } // from the stack pointer
+struct Plan {
+    Step steps[32];
+    unsigned count = 0, used = 0;
+    bool stack = false, good = true;
+
+    // Where kinds.steps() has each
+    enum { Begin, Add, Constant, In = Constant + 7, InKept = In + 7 * 33, Out = InKept + 49, OutKept = Out + 7 * 31, OutStack = OutKept + 49,
+           InV = OutStack + 7, InKeptV = InV + 13 * 32, OutV = InKeptV + 13 * 13, OutKeptV = OutV + 13 * 32, Back = OutKeptV + 13 * 13 };
+    void add(Do what, unsigned slot, unsigned from, unsigned length, uint32_t offset, uint64_t number = 0) {
+        good &= offset != kNone && count < 32;
+        if (good) steps[count++] = {what, uint8_t(slot), uint8_t(from), uint8_t(length), offset, number};
     }
-    // A comparison with a small number as one with a register
-    const bool small = (w & 0x3fe00c00) == 0x3a400800;
-    if (small) w &= ~0x800u;
-    const uint32_t k = split(w, pc, b.cell.number);
-    if (moves) b.cell.number = before;
-    unsigned mask;
-    const auto *e = kindOf(k, mask);
-    if (!e) return false;
-    b.cell.piece = nullptr;
-    b.nzcv = s->nzcv;
-    b.state = s;
-    b.pc = pc;
-    const auto each = [&](auto x, auto v) {
-        for (unsigned f = 0; f < 4; f++) {
-            const unsigned r = k >> kField[f] & 31;
-            for (unsigned i = 0; i < (f == 3 ? 1 : 2); i++) x(b.x[f * 2 + i], !(mask >> f & 1) || r + i > 31 || (r + i == 31 && (i || !(e->id >> (f + 1) & 1))) ? nullptr : r + i == 31 ? &s->sp : &s->x[r + i]);
-            for (unsigned i = 0; i < (f == 3 ? 1 : 4); i++) v(b.v[f * 4 + i], mask >> f & 1 ? s->v[(r + i) & 31] : nullptr);
+    int slotOf(unsigned r, bool v) const { // the one in use that is this register
+        for (unsigned s = v ? kFirstV : 0; s < (v ? 20 : kFirstV); s++) if (used >> s & 1 && kSlots[s] == r) return int(s);
+        return -1;
+    }
+    void in(unsigned slot, unsigned r, bool v) {
+        const int k = slotOf(r, v);
+        if (v) { const unsigned s = slot - kFirstV; k >= 0 ? add(kInKept, slot, k, 2, helpers[InKeptV + s * 13 + k - kFirstV]) : add(kIn, slot, r, 2, helpers[InV + s * 32 + r]); }
+        else if (k >= 0) add(kInKept, slot, k, 2, helpers[InKept + slot * 7 + k]);
+        else { if (helpers[In + slot * 33 + r] == kNone) r = 31; add(kIn, slot, r, 2, helpers[In + slot * 33 + r]); } // one that the pieces use themselves: FEX saves it, but never has anything in it
+        used |= 1u << slot;
+    }
+    void out(unsigned slot, unsigned r, bool v) {
+        if (r == 32) { stack = true; add(kOutStack, slot, 0, 1, helpers[OutStack + slot]); return; }
+        if (r == 31 && !v) return;
+        const int k = slotOf(r, v);
+        if (v) { const unsigned s = slot - kFirstV; k >= 0 ? add(kOutKept, slot, k, 1, helpers[OutKeptV + s * 13 + k - kFirstV]) : add(kOut, slot, r, 1, helpers[OutV + s * 32 + r]); }
+        else if (k >= 0) add(kOutKept, slot, k, 1, helpers[OutKept + slot * 7 + k]);
+        else if (helpers[Out + slot * 31 + r] != kNone) add(kOut, slot, r, 1, helpers[Out + slot * 31 + r]);
+    }
+
+    Plan(uint32_t w, uint64_t pc) {
+        if ((w & 0xffc00000) == 0xf9800000 || (w & 0xffe00c00) == 0xf8800000 || (w & 0xffe00c00) == 0xf8a00800) w = 0xd503201f; // a prefetch: nop
+        const bool exclusive = (w & 0x3f000000) == 0x08000000, pair = (w & 0x3a000000) == 0x28000000, load = w >> 22 & 1;
+        const bool store = pair ? !load : (w & 0x3a000000) == 0x38000000 && (w & 0x01200c00) != 0x00200000 && !load && (!(w >> 23 & 1) || (w >> 26 & 1));
+        const bool swap = exclusive && w >> 21 & 1 && (w >> 23 & 1 || !(w >> 31)); // cas, casp
+        // Those that move the base are the ones that do not, and an addition.
+        uint64_t step = 0, before = 0, number;
+        bool moves = false;
+        if ((w & 0x3b200400) == 0x38000400) {
+            moves = true;
+            step = extend(w >> 12 & 511, 9);
+            if (w >> 11 & 1) before = step;
+            w &= ~0x1ffc00u;
+        } else if ((w & 0x3a800000) == 0x28800000) {
+            moves = true;
+            step = uint64_t(extend(w >> 15 & 127, 7)) << (w >> 26 & 1 ? 2 + (w >> 30) : 2 + (w >> 31));
+            if (w >> 24 & 1) before = step;
+            w = (w & ~0x3f8000u & ~0x01800000u) | 0x01000000;
+        } else if ((w & 0x3b800000) == 0x28000000) {
+            w |= 0x01000000; // ldnp, stnp
         }
-    };
-    each([](uint64_t &to, const uint64_t *from) { to = from ? *from : 0; }, [](uint8_t *to, const uint8_t *from) { if (from) memcpy(to, from, 16); else memset(to, 0, 16); });
-    if (small) b.x[4] = w >> 16 & 31;
-    const Block old = b;
-    pieces_run(&b, kindsAt + e->offset);
-    // Only what changed: two of them may stand for the same register.
-    each([&](uint64_t &now, uint64_t *to) { if (to && now != *reinterpret_cast<const uint64_t *>(reinterpret_cast<const char *>(&old) + (reinterpret_cast<char *>(&now) - reinterpret_cast<char *>(&b)))) *to = now; },
-         [&](uint8_t *now, uint8_t *to) { if (to && memcmp(now, reinterpret_cast<const uint8_t *>(&old) + (now - reinterpret_cast<uint8_t *>(&b)), 16)) memcpy(to, now, 16); });
-    if (moves) (w >> 5 & 31) == 31 ? s->sp += step : s->x[w >> 5 & 31] += step;
-    s->nzcv = b.nzcv;
+        // A comparison with a small number is one with a register.
+        const bool small = (w & 0x3fe00c00) == 0x3a400800;
+        if (small) w &= ~0x800u;
+        // and, orr, eor to the stack pointer
+        const bool toStack = (w & 0x1f80001f) == 0x1200001f && (w >> 29 & 3) != 3;
+        if (toStack) w &= ~31u;
+        const uint32_t k = split(w, pc, number);
+        if (moves) number = before;
+        unsigned mask;
+        const auto *e = kindOf(k, mask);
+        if (!e) { good = false; return; }
+        const auto each = [&](unsigned f, auto what) {
+            if (!(mask >> f & 1)) return;
+            const unsigned info = e->id >> (5 + 3 * f), r = f == 0 && toStack ? 31 : k >> kField[f] & 31;
+            const bool v = info & 1;
+            for (unsigned i = 0; i <= (info >> 1 & 3); i++)
+                what(v ? kFirstV + 4 * f + i : 2 * f + i, v ? (r + i) & 31 : r + i > 31 ? 31 : r == 31 && (e->id >> (f + 1) & 1 || toStack) ? 32 : r + i, v);
+        };
+        const auto get = [&](unsigned slot, unsigned r, bool v) { in(slot, r, v); };
+        const auto put = [&](unsigned slot, unsigned r, bool v) { out(slot, r, v); };
+        each(1, get);
+        if (small) { add(kConstant, 4, 0, 2, helpers[Constant + 4], w >> 16 & 31); used |= 1u << 4; }
+        else each(2, get);
+        each(3, get);
+        each(0, get);
+        add(kWord, 0, 0, e->id >> 17, e->offset, number);
+        if (moves) add(kAdd, 2, 0, 2, helpers[Add], step);
+        if (moves || (w & 0xbe800000) == 0x0c800000) each(1, put); // the latter: ld1 to ld4, st1 to st4
+        if (load && (pair || exclusive)) each(3, put);
+        if (exclusive && !(w >> 23 & 1 && !(w >> 21 & 1))) each(2, put); // what a compare and swap found, whether an exclusive store did
+        if (!store && !(exclusive && (swap || !load))) each(0, put);
+        for (unsigned i = 0; i < combinationCount; i++)
+            if (combinations[i] == used) { add(kBack, 0, 0, unsigned(__builtin_popcount(used)) + 1 + stack, helpers[Back + i * 2 + stack], uint64_t(cellOf(pc + 4))); return; }
+        good = false;
+    }
+};
+
+static bool chain(Cell *c) {
+    const uint64_t pc = codeOf(c);
+    const auto *at = reinterpret_cast<const uint32_t *>(pc);
+    const uint32_t w = std::atomic_ref(*const_cast<uint32_t *>(at)).load();
+    const Plan p(w, pc);
+    if (!p.good) return false;
+    std::lock_guard g(memory);
+    if (chainsUsed + p.count * sizeof(Cell) > chainsReady) {
+        if (chainsReady == kChains || !commit(chains + chainsReady, 1 << 20)) return false;
+        chainsReady += 1 << 20;
+    }
+    Cell *to = reinterpret_cast<Cell *>(chains + chainsUsed);
+    chainsUsed += p.count * sizeof(Cell);
+    for (unsigned i = 0; i < p.count; i++) set(to + i, kindsAt + p.steps[i].offset, p.steps[i].number);
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    const void *begin = kindsAt + helpers[Plan::Begin];
+    set(c, begin, uint64_t(to));
+    if (std::atomic_ref(*const_cast<uint32_t *>(at)).load() != w) changed(at, 4); // another thread has just replaced it
+    chainsMade++;
+    return true;
+}
+
+// A thread that is in a chain: back to before its word when that has not run, else on to after it.
+static bool leaveChain(const Machine &m) {
+    const uint64_t ip = m.x[position];
+    if (*m.pc < uint64_t(kindsAt) || *m.pc >= uint64_t(kindsEnd)) return false;
+    if (ip - chains >= kChains) { *m.pc = codeOf(reinterpret_cast<void *>(ip)); return true; } // not begun, or done
+    const auto *c = reinterpret_cast<const Cell *>(ip), *last = c;
+    const auto *backs = kindsAt + helpers[Plan::Back];
+    while (static_cast<const uint8_t *>(last->piece) < backs) last++;
+    const uint64_t pc = codeOf(reinterpret_cast<void *>(last->number)) - 4;
+    if (*m.pc == uint64_t(kindsAt + helpers[Plan::Begin]) + 4) { *m.pc = pc; return true; } // the stack pointer is still its own
+    const Plan p(*reinterpret_cast<const uint32_t *>(pc), pc);
+    unsigned now = p.count - 1 - unsigned(last - c), word = 0, inside = 0;
+    while (p.steps[word].what != kWord) word++;
+    if (const uint64_t at = *m.pc - uint64_t(c->piece); at <= 4 * p.steps[now].length) inside = unsigned(at / 4); // else the jump to it is still to come
+    if (inside >= p.steps[now].length && now < p.count - 1) now++, inside = 0;
+    auto *frame = reinterpret_cast<uint8_t *>(*m.sp);
+    auto *v = static_cast<uint8_t *>(m.v);
+    const auto restore = [&](unsigned slot) { slot < kFirstV ? memcpy(&m.x[kSlots[slot]], frame + kept(slot), 8) : memcpy(v + 16 * kSlots[slot], frame + kept(slot), 16); };
+    if (now <= word) {
+        for (unsigned i = 0; i < now + (now < word && inside); i++) restore(p.steps[i].slot);
+        *m.sp += kFrame;
+        *m.pc = pc;
+        return true;
+    }
+    if (now == p.count - 1 && inside >= p.steps[now].length) { *m.pc = pc + 4; return true; }
+    for (; now < p.count - 1; now++) {
+        const Step &s = p.steps[now];
+        const bool x = s.slot < kFirstV;
+        const void *from = x ? static_cast<void *>(&m.x[kSlots[s.slot]]) : v + 16 * kSlots[s.slot];
+        if (s.what == kAdd) m.x[kSlots[s.slot]] += s.number;
+        else if (s.what == kOutStack) memcpy(frame + 56, from, 8);
+        else if (s.what == kOutKept) memcpy(frame + kept(s.from), from, x ? 8 : 16);
+        else memcpy(x ? static_cast<void *>(&m.x[s.from]) : v + 16 * s.from, from, x ? 8 : 16);
+    }
+    for (unsigned s = 0; s < 20; s++) if (p.used >> s & 1) restore(s);
+    uint64_t to = *m.sp + kFrame;
+    if (p.stack) memcpy(&to, frame + 56, 8);
+    *m.sp = to;
+    *m.pc = pc + 4;
     return true;
 }
 
 bool toCode(const Machine &m) {
-    if (*m.pc >= uint64_t(kindsAt) && *m.pc < uint64_t(kindsEnd)) {
-        const auto &b = *reinterpret_cast<const Block *>(m.x[19]);
-        const State &s = *b.state;
-        *m.pc = b.pc;
-        memcpy(m.x, s.x, sizeof s.x);
-        *m.sp = s.sp;
-        *m.flags = (*m.flags & ~0xf0000000u) | uint32_t(s.nzcv);
-        memcpy(m.v, s.v, sizeof s.v);
-        return true;
-    }
+    if (leaveChain(m)) return true;
     if (*m.pc < uint64_t(first) || *m.pc >= uint64_t(other)) return false;
     const uint64_t at = *m.pc - uint64_t(first);
     // The last mark at or before it, and how many of its piece's instructions lie before.
@@ -355,20 +451,17 @@ void toPiece(const Machine &m) {
     m.x[position] = uint64_t(cellOf(*m.pc));
     *m.pc = uint64_t(resume);
 }
-Counts counts() { return {wordsSeen, othersRun, wordsJoined}; }
+Counts counts() { return {wordsSeen, chainsMade, wordsJoined}; }
 
 }
 
-void pieces_other(pieces::State *s, void *cell) {
-    const uint64_t pc = pieces::codeOf(cell);
-    if (const uint64_t n = ++pieces::othersRun; pieces::say && n >= 1024 && !(n & (n - 1))) {
-        char line[60];
-        snprintf(line, sizeof line, "without a piece %llu times, now %08x", static_cast<unsigned long long>(n), *reinterpret_cast<uint32_t *>(pc));
-        pieces::say(line);
-    }
-    if (pieces::run(s, pc)) return;
+void pieces_other(void *cell) {
+    const uint32_t w = *reinterpret_cast<uint32_t *>(pieces::codeOf(cell));
+    const bool good = pieces::chain(static_cast<pieces::Cell *>(cell));
+    if (pieces::say && !pieces::dump) pieces::missing(w);
+    if (good) return;
     char line[60];
-    snprintf(line, sizeof line, "needs a piece for %08x", *reinterpret_cast<uint32_t *>(pc));
+    snprintf(line, sizeof line, "needs a piece for %08x", w);
     pieces::say ? pieces::say(line) : void(fprintf(stderr, "%s\n", line));
     abort();
 }

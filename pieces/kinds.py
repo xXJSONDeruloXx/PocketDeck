@@ -1,4 +1,4 @@
-"""The instructions for words that have no piece of their own: each kind once, with registers of its own choice. See run() in pieces.cpp."""
+"""The instructions for words that have no piece of their own: each kind once, with registers of its own choice. See Plan in pieces.cpp."""
 import itertools
 import re
 import struct
@@ -7,8 +7,9 @@ import capstone
 
 A64 = capstone.Cs(capstone.CS_ARCH_ARM64, capstone.CS_MODE_ARM)
 FIELDS = (0, 5, 16, 10)  # where a register's number may be: d, n, m, a
-OURS = (8, 12, 16, 20)   # the register in the place of each; vector ones may be the first of up to four, others of two
-CELL, SCRATCH = 21, 22
+OURS = (8, 12, 4, 20)    # the register in the place of each; vector ones may be the first of up to four, others of two
+XS, VS = (8, 9, 12, 13, 4, 5, 20), (8, 9, 10, 11, 12, 13, 14, 15, 4, 5, 6, 7, 20)  # all of them
+FRAME = 0x510  # what they were is kept below the stack pointer: first those of XS, a new stack pointer, those of VS. The rest is for words that store there.
 
 
 def text(w):
@@ -88,12 +89,13 @@ def more():
     yield from all_of(0x38200800 | r | m, b(2, 30), b(1, 26), b(2, 22), b(3, 13), b(1, 12))
     yield from all_of(0x39000000 | r, b(2, 30), b(1, 26), b(2, 22), [0, 1 << 10])
     yield from all_of(0x38000000 | r, b(2, 30), b(1, 26), b(2, 22), [0, 1 << 12])
-    yield from all_of(0x29000000 | r | 4 << 10, b(2, 30), b(1, 26), b(1, 22), [0, 1 << 15])  # those that move the base: run() in pieces.cpp
+    yield from all_of(0x29000000 | r | 4 << 10, b(2, 30), b(1, 26), b(1, 22), [0, 1 << 15])  # those that move the base: Plan in pieces.cpp
     yield from all_of(0x19000000 | r, b(2, 30), b(2, 22), [0, 1 << 12])
     yield from all_of(0x38200000 | r | m, b(2, 30), b(2, 22), b(4, 12))
     yield from all_of(0x08207c00 | r | m, b(2, 30), b(1, 23), b(1, 22), b(1, 15))
     yield from all_of(0x081f7c00 | r, b(2, 30), b(1, 23), b(1, 22), b(1, 15))
     yield from all_of(0x08007c00 | r | m, b(2, 30), b(1, 15))
+    yield from all_of(0x38bfc000 | r, b(2, 30))
     yield from all_of(0x08207c00 | 2 | 2 << 5 | 4 << 16, b(1, 30), b(1, 22), b(1, 15))
     yield from all_of(0x887f0000 | r | 4 << 10, b(1, 30), b(1, 15))
     yield from all_of(0x88200000 | r | 4 << 10 | m, b(1, 30), b(1, 15))
@@ -162,5 +164,63 @@ def kinds(keys, key):
                 t = text(put(w, f, 31))
                 if t and re.search(r"\bw?sp\b", t[1]):
                     sp |= 1 << f
-        known[w, mask] = sp
+        known[w, mask] = 1 | sp << 1 | sum(registers(w, f) << 5 + 3 * f for f in range(4) if mask >> f & 1)
     return known
+
+
+def registers(w, field):
+    """1 for vector registers, and twice how many more than one there are"""
+    s, t = (re.findall(r"[a-z0-9_#.-]+", text(put(w, field, r))[1]) for r in (24, 26))
+    both = [x for x, y in zip(s, t) if x != y]
+    return (both[0][0] not in "xw") | len(both) - 1 << 1
+
+
+def used(info, mask):
+    """Which of XS and VS a kind has, as bits"""
+    u = 0
+    for f in range(4):
+        if mask >> f & 1:
+            n = info >> 5 + 3 * f
+            u |= (2 << (n >> 1 & 3)) - 1 << ((7 + 4 * f) if n & 1 else 2 * f)
+    return u
+
+
+def steps(ip, t, combinations, ios):
+    """The pieces around the one for a kind, in the order that pieces.cpp counts on: None where there is none."""
+    x, v = lambda i: "[sp, #%d]" % (8 * i), lambda i: "[sp, #%d]" % (64 + 16 * i)
+    own = lambda r: r in (ip, t) or ios and r == 18
+    yield [" ldr x%d, [x%d, #8]" % (ip, ip), " sub sp, sp, #%d" % FRAME, " ldr x%d, [x%d]" % (t, ip), " br x%d" % t]
+    yield [" ldr x%d, [x%d, #8]" % (t, ip), " add x12, x12, x%d" % t]
+    for i, s in enumerate(XS):
+        yield [" str x%d, %s" % (s, x(i)), " ldr x%d, [x%d, #8]" % (s, ip)]
+    for i, s in enumerate(XS):
+        for r in range(33):
+            yield None if own(r) else [" str x%d, %s" % (s, x(i)), " add x%d, sp, #%d" % (s, FRAME) if r == 32 else " mov x%d, %s" % (s, "xzr" if r == 31 else "x%d" % r)]
+    for i, s in enumerate(XS):
+        for j in range(7):
+            yield [" str x%d, %s" % (s, x(i)), " ldr x%d, %s" % (s, x(j))]
+    for s in XS:
+        for r in range(31):
+            yield None if own(r) else [" mov x%d, x%d" % (r, s)]
+    for s in XS:
+        for j in range(7):
+            yield [" str x%d, %s" % (s, x(j))]
+    for s in XS:
+        yield [" str x%d, %s" % (s, x(7))]
+    for i, s in enumerate(VS):
+        for r in range(32):
+            yield [" str q%d, %s" % (s, v(i)), " mov v%d.16b, v%d.16b" % (s, r)]
+    for i, s in enumerate(VS):
+        for j in range(13):
+            yield [" str q%d, %s" % (s, v(i)), " ldr q%d, %s" % (s, v(j))]
+    for s in VS:
+        for r in range(32):
+            yield [" mov v%d.16b, v%d.16b" % (r, s)]
+    for s in VS:
+        for j in range(13):
+            yield [" str q%d, %s" % (s, v(j))]
+    for u in combinations:
+        back = [" ldr x%d, %s" % (s, x(i)) for i, s in enumerate(XS) if u >> i & 1] + [" ldr q%d, %s" % (s, v(i)) for i, s in enumerate(VS) if u >> 7 + i & 1]
+        go = [" ldr x%d, [x%d, #8]" % (ip, ip), " ldr x%d, [x%d]" % (t, ip), " br x%d" % t]
+        yield back + [" add sp, sp, #%d" % FRAME] + go
+        yield back + [" ldr x%d, %s" % (t, x(7)), " mov sp, x%d" % t] + go

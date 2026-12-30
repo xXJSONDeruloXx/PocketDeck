@@ -4,14 +4,9 @@
 #include <cstdint>
 
 namespace pieces {
-// The state that a piece without an instruction of its own works on, as gen.py saves it.
-struct State {
-    uint64_t x[31], sp, nzcv, pad;
-    alignas(16) uint8_t v[32][16];
-};
 bool start(bool is64);                       // before FEX allocates anything
 bool active();
-extern void (*say)(const char *line); // set before start: gets the words that have no piece, and why the program ends
+extern void (*say)(const char *line); // set before start: gets the words that ran and have no piece of their own, and why the program ends
 extern bool dump;                     // say gets FEX's code instead of the words without a piece
 void *allocate(size_t size);                 // memory for code, zeroed; nullptr when there is none left
 void release(void *at, size_t size);
@@ -24,6 +19,6 @@ struct Machine { uint64_t *x, *sp, *pc; uint32_t *flags; void *v; };
 bool toCode(const Machine &m);
 // Before it goes on at an address in FEX's code.
 void toPiece(const Machine &m);
-struct Counts { uint64_t code, other, sequences; };
+struct Counts { uint64_t code, chains, sequences; };
 Counts counts();
 }
