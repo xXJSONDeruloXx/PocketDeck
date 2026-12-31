@@ -354,11 +354,21 @@ static bool all_out(int fd, const void *from, size_t n) {
 __asm__(".section __TEXT,__const\n.globl _steam_web_js\n_steam_web_js:\n.incbin \"app/steam-web.js\"\n.byte 0\n.text\n");
 extern const char steam_web_js[];
 
+static void call(NSString *function, NSArray *with) {
+    NSData *text = [NSJSONSerialization dataWithJSONObject:with options:0 error:nil];
+    NSString *js = [NSString stringWithFormat:@"%@(...%@)", function, [[NSString alloc] initWithData:text encoding:NSUTF8StringEncoding]];
+    dispatch_async(dispatch_get_main_queue(), ^{ [view evaluateJavaScript:[js stringByAppendingString:@";0"] completionHandler:nil]; });
+}
+// Any thread, as cef_host_type
+void web_host_type(int code, const char *name, const char *text) {
+    NSString *t = text ? @(text) : nil, *key = name ? @(name) : t;
+    if (key) call(@"__type", @[@(code), key, t ?: @""]);
+}
+// Main thread: whether a game shows through where Steam paints nothing
+void web_host_over(bool on) { call(@"__over", @[@(on)]); }
 // Any thread: runs a script in Steam's own page
 void web_host_run(const char *script) {
-    NSData *text = [NSJSONSerialization dataWithJSONObject:@[@(script)] options:0 error:nil];
-    NSString *js = [NSString stringWithFormat:@"__run(...%@)", [[NSString alloc] initWithData:text encoding:NSUTF8StringEncoding]];
-    dispatch_async(dispatch_get_main_queue(), ^{ [view evaluateJavaScript:js completionHandler:nil]; });
+    call(@"__run", @[@(script)]);
 }
 
 // Called when Steam starts its helper

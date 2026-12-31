@@ -467,7 +467,7 @@ extern void gamescope_wants(NSData *json), gamescope_keep(NSData *json), volume_
 static NSString *(*own_games_wanted)(void);  // OwnGames.m, in the program itself
 static void (*own_games_done)(NSData *);
 static cef_frame_t *steam_frame;
-extern void web_host_run(const char *script), web_host_start(UIView *in, NSString *folder);  // WebHost.m
+extern void web_host_run(const char *script), web_host_start(UIView *in, NSString *folder), web_host_type(int vk, const char *name, const char *text), web_host_over(bool on);  // WebHost.m
 // Development only so far: Steam's pages in WebKit, without Valve's helper and its Chromium
 static bool in_webkit(void) { return getenv("STEAM_WEB"); }
 void steam_page_run(const char *script) {
@@ -758,6 +758,7 @@ static void start_helper(char *const argv[]) {
 // Any thread: a key (Windows' number and the web's name for it) or text, typed into the page in front. As Chromium's own tools type, since what CEF has
 // for it on a Mac makes AppKit's events.
 void cef_host_type(int vk, const char *name, const char *text) {
+    if (in_webkit()) { web_host_type(vk, name, text); return; }
     NSString *t = text ? @(text) : nil, *key = name ? @(name) : t;
     dispatch_async(dispatch_get_main_queue(), ^{
         static int number = 1 << 20;
@@ -804,6 +805,7 @@ void cef_host_compose(int state) {
     UIView *in = screen.superview;
     UIWindow *w = in.window;
     bool over = state == 1 || state == 2 || state == 4;
+    if (in_webkit()) web_host_over(over);
     if (!around) around = in.backgroundColor ?: UIColor.blackColor;
     for (UIView *v in in.subviews) if (v != screen) v.hidden = over;
     in.backgroundColor = over ? UIColor.clearColor : around;

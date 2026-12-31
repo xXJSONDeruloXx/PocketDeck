@@ -242,6 +242,7 @@
     });
     for (const side of ['width', 'height', 'availWidth', 'availHeight'])
       Object.defineProperty(w.screen, side, { configurable: true, get: () => (/width/i.test(side) ? innerWidth : innerHeight) });
+    quiet(w);
     Object.defineProperty(w, 'devicePixelRatio', { configurable: true, get: () => 1 });  // or Steam takes pictures three times as large
     const plain = () => { if (w.document?.documentElement) w.document.documentElement.style.webkitTextSizeAdjust = '100%'; };
     plain();
@@ -374,6 +375,39 @@
   };
   let own;  // the browser with Steam's own page
   window.__run = (code) => { const w = own?.frame.contentWindow; if (w) run(w, code); };
+  // The app reads keyboards itself, for Steam and for games: what iOS would type as well is dropped, and so is iOS's own keyboard on the screen.
+  const typed = new WeakSet();
+  const quiet = (w) => {
+    for (const t of ['keydown', 'keypress', 'keyup', 'beforeinput'])
+      w.addEventListener(t, (e) => { if (e.isTrusted && !typed.has(w)) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
+    w.addEventListener('focusin', (e) => { if (e.target.matches?.('input, textarea, [contenteditable]')) e.target.inputMode = 'none'; }, true);
+  };
+  const edits = (e, w) => e instanceof w.HTMLTextAreaElement || (e instanceof w.HTMLInputElement && e.selectionStart !== null) || e.isContentEditable;
+  // A key by Windows' number and its name, or a text, for the window in front
+  window.__type = (code, key, text) => {
+    const front = [...browsers.values()].filter((b) => b.frame.isConnected && b.frame.style.visibility !== 'hidden').sort((a, b) => b.frame.style.zIndex - a.frame.style.zIndex)[0];
+    const w = front?.frame.contentWindow, d = w?.document;
+    if (!d) return;
+    const at = d.activeElement || d.body;
+    const tell = (type, more) => {
+      const e = new w.KeyboardEvent(type, { key, code: text ? '' : key, bubbles: true, cancelable: true, composed: true, view: w });
+      Object.defineProperties(e, { keyCode: { value: more }, which: { value: more } });
+      return at.dispatchEvent(e);
+    };
+    const go = tell('keydown', code) && (!(text || code === 13) || tell('keypress', (text || '\r').codePointAt(0)));
+    if (go) {
+      typed.add(w);  // these make trusted events
+      const line = at instanceof w.HTMLInputElement, field = edits(at, w);
+      if (text) d.execCommand('insertText', false, text);
+      else if (code === 8) d.execCommand('delete');
+      else if (code === 46) d.execCommand('forwardDelete');
+      else if (code === 13) { if (line) at.form?.requestSubmit(); else if (field) d.execCommand('insertLineBreak'); else at.click?.(); }
+      else if (code === 37 || code === 39) { if (field) w.getSelection().modify('move', code === 37 ? 'backward' : 'forward', 'character'); }
+      typed.delete(w);
+    }
+    tell('keyup', code);
+  };
+  window.__over = (on) => { document.body.style.background = on ? 'transparent' : '#000'; };  // over a game
   // For development: a script's answer as text
   window.__try = async (code) => { const w = own?.frame.contentWindow, r = await w.eval(code); return typeof r === 'string' ? r : JSON.stringify(r) ?? 'undefined'; };
   window.__status = () => JSON.stringify({
