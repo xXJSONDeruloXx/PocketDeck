@@ -367,11 +367,15 @@ static NSDictionary *windows_pack(void) {
     id pack = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
     return [pack isKindOfClass:NSDictionary.class] ? pack : nil;
 }
-// The version file can outlive Wine. Check the loader and the snapshot
-// it uses for session reset before accepting a cache or swapping it in.
+// The version file can outlive Wine. Check both guest paths in the standalone
+// pack, or the loader and reset snapshot in the classic pack.
 static bool wine_files(NSString *dir) {
     struct stat st;
-    for (NSString *name in shell_standalone() ? @[@"aarch64-windows/ntdll.dll", @"cacert.pem"] : @[@"libwindows.dylib", @"windows.state"])
+    NSArray *required = shell_standalone()
+        ? @[@"aarch64-windows/ntdll.dll", @"aarch64-windows/libwow64fex.dll", @"i386-windows/ntdll.dll",
+            @"arm64ec-windows/ntdll.dll", @"arm64ec-windows/libarm64ecfex.dll", @"cacert.pem"]
+        : @[@"libwindows.dylib", @"windows.state"];
+    for (NSString *name in required)
         if (lstat([dir stringByAppendingPathComponent:name].fileSystemRepresentation, &st) ||
             !S_ISREG(st.st_mode) || st.st_size <= 0) return false;
     return true;
