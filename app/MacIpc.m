@@ -298,6 +298,13 @@ EX void *Zlopen(const char *path, int mode) {
 // Valve's web helper is a program of its own on a Mac; here it is a library running on a thread (CefHost.m sets these).
 EX const char *helper_path;
 EX void (*helper_start)(char *const argv[]);
+// WebHost.m's helper has a process number of its own, so that it can end: Steam looks whether the number still lives and starts another helper.
+static struct { _Atomic pid_t pid; _Atomic bool ended; } helper;
+EX pid_t helper_number(void) { return helper.pid ?: getpid(); }
+EX void helper_ended(void) { helper.ended = true; }
+EX void helper_begins(void) { static pid_t last = 80000; helper.ended = false; helper.pid = ++last; }
+static bool is_helper(uintptr_t pid) { return helper.pid && pid > 80000 && pid <= (uintptr_t)helper.pid; }
+static bool helper_lives(uintptr_t pid) { return pid == (uintptr_t)helper.pid && !helper.ended; }
 EX void *(*helper_symbol)(const char *name, void *found);
 static bool in_helper(const void *at) {
     Dl_info i;
@@ -354,7 +361,7 @@ EX int ZreateSimpleProcess(char *const argv[], int flags, char *const env[], con
         return 0;
     }
     if (helper_start) helper_start(argv);
-    return getpid();
+    return helper_number();
 }
 // On a Mac Steam's program, libraries and files share one folder; here the files are in the app's data (STEAM_BASE_FOLDER).
 EX int ZNSGetExecutablePath(char *out, uint32_t *size) {
@@ -821,6 +828,7 @@ EX int Zevent(int queue, const struct kevent *change, int changes, struct kevent
     return n;
 }
 EX int Zill(pid_t pid, int signal) {
+    if (is_helper(pid)) { if (helper_lives(pid)) return 0; errno = ESRCH; return -1; }
     if (!is_game(pid < 0 ? -pid : pid)) return kill(pid, signal);
     if (!game.running) { if (!game.collected) return 0; errno = ESRCH; return -1; }
     if (signal && probe_log) probe_log("game %d: signal %d", pid, signal);
@@ -829,6 +837,12 @@ EX int Zill(pid_t pid, int signal) {
 }
 // Like any child, a game that ended stays known until its end has been collected.
 EX pid_t Zaitpid(pid_t pid, int *status, int options) {
+    if (is_helper(pid)) {
+        while (helper_lives(pid) && !(options & WNOHANG)) usleep(50000);
+        if (helper_lives(pid)) return 0;
+        if (status) *status = 0;
+        return pid;
+    }
     if (!is_game(pid)) return waitpid(pid, status, options);
     while (game.running && !(options & WNOHANG)) usleep(50000);
     if (game.running) return 0;
@@ -837,6 +851,12 @@ EX pid_t Zaitpid(pid_t pid, int *status, int options) {
     return pid;
 }
 EX int Zaitid(idtype_t kind, id_t id, siginfo_t *info, int options) {
+    if (kind == P_PID && is_helper(id)) {
+        while (helper_lives(id) && !(options & WNOHANG)) usleep(50000);
+        memset(info, 0, sizeof *info);
+        if (!helper_lives(id)) { info->si_signo = SIGCHLD; info->si_code = CLD_EXITED; info->si_pid = id; }
+        return 0;
+    }
     if (kind != P_PID || !is_game(id)) return waitid(kind, id, info, options);
     while (game.running && !(options & WNOHANG)) usleep(50000);
     memset(info, 0, sizeof *info);

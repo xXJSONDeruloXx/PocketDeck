@@ -2,6 +2,7 @@
 // page side is steam-web.js. So neither Valve's helper nor its Chromium is needed, and the pages' scripts run compiled, in a process of iOS's.
 #import <UIKit/UIKit.h>
 #import <WebKit/WebKit.h>
+#include "BrowserView.h"
 #include "WebServer.h"
 #import <objc/runtime.h>
 #include <dlfcn.h>
@@ -15,6 +16,8 @@ extern NSString *steam_page_script(void);                     // CefHost.m
 extern bool steam_page_said(const char *text, size_t n);
 extern void steam_page_seen(void);
 extern void menu_pad_start(void), menu_pad_analog(bool on);   // MenuPad.m
+static void (*helper_begins)(void), (*helper_ended)(void);      // MacIpc.m, in a library that comes later
+static pid_t (*helper_number)(void);
 static int (*Zonnect)(int fd, const struct sockaddr *a, socklen_t n);  // MacIpc.m, in a library that comes later
 
 // Steam's side of the streams
@@ -33,9 +36,11 @@ static void *open_stream(const char *name, uint32_t size, uint32_t timeout, int 
     if (!s[STREAM_READY]) { probe_log("web: stream %s did not open", name); return NULL; }
     return s;
 }
-static bool read_all(void *s, void *to, uint32_t n) {
+static _Atomic int life;  // counts how often WebKit has ended the page's process
+static bool read_all(void *s, void *to, uint32_t n, int until) {
     for (char *p = to; n;) {
-        if (!stream_wait(s, true, 0)) continue;
+        if (until >= 0 && until != life) return false;
+        if (!stream_wait(s, until < 0, 1000)) continue;
         uint32_t got = stream_get(s, p, n);
         if (got > n) return false;
         p += got; n -= got;
@@ -59,6 +64,12 @@ static NSString *const HOST = @"steamloopback.host";  // where Steam's pages mus
 
 @interface WebHost : NSObject <WKScriptMessageHandler, WKNavigationDelegate>
 @end
+// Steam's pages. A touch where they leave a web site uncovered is for the site, which is the next view down.
+@interface SteamPages : WKWebView
+@end
+@implementation SteamPages
+- (UIView *)hitTest:(CGPoint)p withEvent:(UIEvent *)e { return browser_view_at([self convertPoint:p toView:self.superview]) ? nil : [super hitTest:p withEvent:e]; }
+@end
 static WebHost *host;
 static WKWebView *view;
 static NSString *steam;
@@ -79,14 +90,16 @@ static void deliver(void) {
 }
 static void *read_loop(void *from) {
     pthread_setname_np("Web messages");
+    int mine = life;
     for (;;) @autoreleasepool {
         uint32_t head[3];
-        read_all(from, head, sizeof head);
+        if (!read_all(from, head, sizeof head, mine)) return NULL;
         if (head[0] > 128u << 20) { probe_log("web: a message of %u bytes, stopping", head[0]); return NULL; }
         NSMutableData *d = [NSMutableData dataWithLength:head[0]];
-        read_all(from, d.mutableBytes, head[0]);
+        if (!read_all(from, d.mutableBytes, head[0], mine)) return NULL;
         NSArray *m = @[@(head[1]), @(head[2]), [d base64EncodedStringWithOptions:0]];
         dispatch_async(dispatch_get_main_queue(), ^{
+            if (mine != life) return;
             [waiting addObject:m];
             if (waiting.count == 1) dispatch_async(dispatch_get_main_queue(), ^{ deliver(); });
         });
@@ -101,9 +114,12 @@ static void *serve(void *unused) {
     probe_log("web: waiting for Steam");
     for (int n = 0;; n++) {
         struct { uint32_t cmd, version, pid; char reply[64]; } hello;
-        struct { uint32_t cmd, pid; char stream[64]; } answer = {2, (uint32_t)getpid(), {0}};
+        struct { uint32_t cmd, pid; char stream[64]; } answer = {2, (uint32_t)helper_number(), {0}};
         _Static_assert(sizeof hello == 76 && sizeof answer == 72, "Valve's layout");
-        read_all(master, &hello, sizeof hello);
+        // 1 is a greeting. 4, which has nothing after it, tells a helper to end: Steam says that before it starts another.
+        read_all(master, &hello.cmd, sizeof hello.cmd, -1);
+        if (hello.cmd != 1) { probe_log("web: Steam says %u", hello.cmd); continue; }
+        read_all(master, &hello.version, sizeof hello - sizeof hello.cmd, -1);
         hello.reply[63] = 0;
         probe_log("web: Steam connected (%u, %u)", hello.cmd, hello.version);
         snprintf(answer.stream, sizeof answer.stream, "SteamChrome_%u_%d", getpid(), n);
@@ -238,6 +254,9 @@ static bool all_out(int fd, const void *from, size_t n) {
 - (void)dealloc { if (fd >= 0) close(fd); }
 @end
 
+static bool over_game;
+static NSArray *night_colour;
+void web_host_over(bool on), web_host_night(NSArray *colour);
 @implementation WebHost {
     NSString *base;
     NSArray<NSDictionary *> *routes;
@@ -248,14 +267,29 @@ static bool all_out(int fd, const void *from, size_t n) {
     sockets = [NSMutableDictionary new];
     return self;
 }
+- (void)open { [view loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://steamloopback.host/__outer.html"]]]; }
+// iOS ends the process of a page that needs too much memory. For Steam its helper has ended then, and it starts another.
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)w {
+    probe_log("web: the page's process ended");
+    life++;
+    page_ready = false;
+    [waiting removeAllObjects];
+    for (Socket *s in sockets.allValues) [s close];
+    [sockets removeAllObjects];
+    browser_views_end();
+    dispatch_async(sending, ^{ to_steam = NULL; });
+    helper_ended();
+}
 - (void)userContentController:(WKUserContentController *)c didReceiveScriptMessage:(WKScriptMessage *)m {
     NSDictionary *b = m.body;
     if (![m.frameInfo.securityOrigin.host isEqual:HOST] || ![b isKindOfClass:NSDictionary.class]) return;
     if (b[@"log"]) probe_log("page: %s", [b[@"log"] description].UTF8String);
     else if (b[@"said"]) { const char *s = [b[@"said"] description].UTF8String; steam_page_said(s, strlen(s)); }
     else if (b[@"seen"]) steam_page_seen();
+    else if (b[@"view"]) browser_view_do(b);
+    else if (b[@"cookie"]) { NSArray *k = b[@"cookie"]; browser_view_cookie(k[0], k[1], k[2], k[3], [k[4] unsignedIntValue], [k[5] boolValue], [k[6] boolValue]); }
     else if (b[@"analog"]) menu_pad_analog([b[@"analog"] boolValue]);
-    else if (b[@"ready"]) { probe_log("web: page ready"); page_ready = true; deliver(); }
+    else if (b[@"ready"]) { probe_log("web: page ready"); page_ready = true; deliver(); web_host_over(over_game); web_host_night(night_colour); }
     else if (b[@"routes"]) {
         base = b[@"base"]; routes = b[@"routes"];
         probe_log("web: pages come from %s, %d routes", base.UTF8String, (int)routes.count);
@@ -335,7 +369,6 @@ static bool all_out(int fd, const void *from, size_t n) {
     else then(NSURLSessionAuthChallengePerformDefaultHandling, nil);
 }
 - (void)webView:(WKWebView *)w didFailProvisionalNavigation:(WKNavigation *)n withError:(NSError *)e { probe_log("web: page failed: %s", e.localizedDescription.UTF8String); }
-- (void)webViewWebContentProcessDidTerminate:(WKWebView *)w { probe_log("web: the page's process ended"); }
 @end
 
 __asm__(".section __TEXT,__const\n.globl _steam_web_js\n_steam_web_js:\n.incbin \"app/steam-web.js\"\n.byte 0\n.text\n");
@@ -352,9 +385,9 @@ void web_host_type(int code, const char *name, const char *text) {
     if (key) call(@"__type", @[@(code), key, t ?: @""]);
 }
 // Main thread: whether a game shows through where Steam paints nothing
-void web_host_over(bool on) { call(@"__over", @[@(on)]); }
+void web_host_over(bool on) { over_game = on; call(@"__over", @[@(on)]); }
 // Main thread: what night mode leaves of red, green and blue, or nothing
-void web_host_night(NSArray *colour) { call(@"__night", @[colour ?: NSNull.null]); }
+void web_host_night(NSArray *colour) { night_colour = colour; call(@"__night", @[colour ?: NSNull.null]); }
 // Any thread: a controller, one of its actions, whether that is pressed, and for a stick where it is
 void web_host_pad(NSArray *message) { call(@"__controller", message); }
 // Any thread: runs a script in Steam's own page
@@ -365,14 +398,21 @@ void web_host_run(const char *script) {
 // Called when Steam starts its helper
 void web_host_start(UIView *in, NSString *folder) {
     static bool started;
-    if (started) { probe_log("web: asked to start again"); return; }
+    if (started) {
+        probe_log("web: starting again");
+        helper_begins();
+        dispatch_async(dispatch_get_main_queue(), ^{ [host open]; });
+        return;
+    }
     started = true;
     *(void **)&stream_ctor = valve_at("chromehtml.dylib", STREAM_CTOR);
     *(void **)&stream_get = valve_at("chromehtml.dylib", STREAM_GET);
     *(void **)&stream_put = valve_at("chromehtml.dylib", STREAM_PUT);
     *(void **)&stream_wait = valve_at("chromehtml.dylib", STREAM_WAIT);
     *(void **)&Zonnect = dlsym(RTLD_DEFAULT, "Zonnect");
-    if (!Zonnect || !stream_ctor || !stream_get || !stream_put || !stream_wait) { probe_log("web: no streams"); return; }
+    *(void **)&helper_begins = dlsym(RTLD_DEFAULT, "helper_begins"); *(void **)&helper_ended = dlsym(RTLD_DEFAULT, "helper_ended"); *(void **)&helper_number = dlsym(RTLD_DEFAULT, "helper_number");
+    if (!helper_begins || !helper_ended || !helper_number || !Zonnect || !stream_ctor || !stream_get || !stream_put || !stream_wait) { probe_log("web: no streams"); return; }
+    helper_begins();
     steam = folder;
     sending = dispatch_queue_create("web to steam", DISPATCH_QUEUE_SERIAL);
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -392,7 +432,7 @@ void web_host_start(UIView *in, NSString *folder) {
         CGSize s = UIScreen.mainScreen.bounds.size;
         page_size = in.bounds.size;
         page_scale = MIN(MAX(s.width, s.height) / page_size.width, MIN(s.width, s.height) / page_size.height);
-        view = [[WKWebView alloc] initWithFrame:CGRectMake(0, 0, page_size.width * page_scale, page_size.height * page_scale) configuration:c];
+        view = [[SteamPages alloc] initWithFrame:CGRectMake(0, 0, page_size.width * page_scale, page_size.height * page_scale) configuration:c];
         view.transform = CGAffineTransformMakeScale(1 / page_scale, 1 / page_scale);
         view.center = CGPointMake(page_size.width / 2, page_size.height / 2);
         view.opaque = NO; view.backgroundColor = UIColor.clearColor;
@@ -400,6 +440,7 @@ void web_host_start(UIView *in, NSString *folder) {
         view.navigationDelegate = host;
         if (@available(iOS 16.4, *)) view.inspectable = YES;
         [in addSubview:view];
+        browser_views_start(in, view, page_scale, call);
         // Development only: Documents/dev/web-run.js runs in Steam's own page, once, and its answer goes to the log.
         NSString *script = [documents stringByAppendingPathComponent:@"dev/web-run.js"];
         if ([NSFileManager.defaultManager fileExistsAtPath:script.stringByDeletingLastPathComponent])
@@ -410,7 +451,7 @@ void web_host_start(UIView *in, NSString *folder) {
                         completionHandler:^(id r, NSError *e) { probe_log("script: %s", [e ?: r ?: @"nothing" description].UTF8String); }];
             }];
         web_server_start(c.websiteDataStore, ^(NSString *path, void (^with)(NSString *, NSData *)) { [host answer:path with:with]; }, ^(bool good) {
-            if (good) [view loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://steamloopback.host/__outer.html"]]];
+            if (good) [host open];
         });
     });
     pthread_t t;

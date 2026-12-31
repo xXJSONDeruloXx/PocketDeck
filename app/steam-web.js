@@ -9,7 +9,7 @@
   }
   const CMD = {
     BrowserCreate: 3, BrowserRemove: 6, ExecuteJavaScript: 18, JSExecuteCallback: 33, JSExecutePromise: 34, JSRaiseException: 35,
-    JSRegisterMethod: 36, JSReleaseCallback: 37, PopupCreated: 43, PostURL: 45, Reload: 46, SetLocalFileRequestMapping: 60,
+    JSRegisterMethod: 36, JSReleaseCallback: 37, PopupCreated: 43, PostURL: 45, Reload: 46, SetCookie: 56, SetLocalFileRequestMapping: 60,
     BrowserCreateResponse: 91, BrowserReady: 93, BrowserResized: 94, FinishedRequest: 102, JSMethodCall: 113, PopupHTMLWindow: 124,
     Close: 96, BringWindowToFront: 90, HideWindow: 108, ShowWindow: 139, SetForegroundWindow: 132,
   };
@@ -136,7 +136,8 @@
     'Input.RegisterForControllerAnalogInputMessages': (b, f) => listener(sticks, b, f),
     'Input.EnableControllerAnalogInputMessages': (b, on) => { analog += on ? 1 : -1; native({ analog: analog > 0 }); },
     'Browser.GetSteamBrowserID': (b) => b,
-    'BrowserView.Create': () => absorb(),
+    'BrowserView.Create': (b, o) => createView(b, o),
+    'BrowserView.Destroy': (b, v) => v?.__end?.(),
     'BrowserView.CreatePopup': () => ({ strCreateURL: 'about:blank', browserView: absorb() }),
     'Window.GetDefaultMonitorDimensions': async () => screenInfo(),
     'Window.GetWindowDimensions': async () => ({ x: 0, y: 0, width: innerWidth, height: innerHeight }),
@@ -152,6 +153,86 @@
     '_internal.IsDebuggingEnabled': () => false,
     '_internal.GetDisplayScaleFactors': async () => ({ flDisplayScaleFactor: 1, flBrowserScaleFactor: 1 }),
     '_internal.GetBrowserProcessDetails': async () => ({}),
+  };
+  // ---- web sites inside Steam's pages, see BrowserView.m
+  const views = new Map();
+  let nextView = 1, watching = 0, typesTo = null;
+  function createView(browser, o = {}) {
+    const id = nextView++, listeners = new Map();
+    const tell = (what, ...a) => native({ view: id, do: what, with: a });
+    const v = { browser: o.parentPopupBrowserID ?? browser, tell, listeners, shown: false, bounds: null, steamUrl: null, back: false, forward: false };
+    v.emit = (name, ...a) => { for (const f of [...(listeners.get(name) || [])]) try { f(...a); } catch (e) { problem(`view ${name}: ` + (e.stack || e)); } };
+    views.set(id, v);
+    tell('create', o.strUserAgentIdentifier || 'Valve Steam Client', o.strInitialURL || 'about:blank');
+    log(`view ${id} created: ${o.strName || ''}`);
+    const focus = (on) => {
+      if ((typesTo === v) === on) return;
+      typesTo = on ? v : null;
+      setTimeout(() => v.emit('focus-changed', on), 0);
+    };
+    const own = {
+      on(name, f) { if (!listeners.has(name)) listeners.set(name, new Set()); listeners.get(name).add(f); },
+      off(name, f) { listeners.get(name)?.delete(f); },
+      LoadURL: (url) => tell('load', String(url)), ReplaceURL: (url) => tell('replace', String(url)),
+      Reload: () => tell('reload'), GoBack: () => tell('back'), GoForward: () => tell('forward'),
+      CanGoBackward: () => v.back, CanGoForward: () => v.forward,
+      SetVisible(on) { v.shown = !!on; tell('visible', v.shown); if (!on) focus(false); watch(); },
+      SetBounds(x, y, w, h) { v.bounds = [x, y, w, h]; tell('bounds', x, y, w, h); watch(); },
+      GetBounds: () => { const [x, y, width, height] = v.bounds || [0, 0, 0, 0]; return { x, y, width, height }; },
+      SetFocus: (on) => focus(!!on),
+      PostMessage: (name, text) => tell('message', String(name), String(text ?? '')),
+      AddHeader: (name, value) => tell('header', String(name), String(value)),
+      SetSteamURLCallback: (f) => { v.steamUrl = f; },
+      DialogResponse: (yes) => tell('answer', !!yes),
+      __end() { focus(false); views.delete(id); tell('destroy'); watch(); },
+    };
+    // The rest, such as Glass or a keyboard in VR, has no meaning here.
+    return new Proxy(own, { get: (t, k) => (k === 'then' || typeof k === 'symbol' ? undefined : (t[k] ??= () => undefined)) });
+  }
+  window.__view = (id, name, ...a) => {
+    const v = views.get(id);
+    if (!v) return;
+    if (name === 'can-go-back-forward-changed') [v.back, v.forward] = a;
+    if (name === 'steam-url') {
+      if (!v.steamUrl?.(a[0])) browsers.get(v.browser)?.client.URL?.ExecuteSteamURL?.(a[0]);
+      return;
+    }
+    if (name === 'new-tab' && !v.listeners.get('new-tab')?.size) { v.tell('load', a[0]); return; }
+    // With nobody to ask, the page must not wait for ever.
+    if (/-dialog$/.test(name) && !v.listeners.get(name)?.size) { v.tell('answer', false); return; }
+    v.emit(name, ...a);
+  };
+  // Where a site shows, Steam's page has an empty box of the same size. The app is told where nothing that can be seen is over that box, for the touches.
+  const COLUMNS = 20, ROWS = 12;
+  const look = () => {
+    for (const v of views.values()) {
+      if (!v.shown || !v.bounds) continue;
+      const [x, y, w, h] = v.bounds, frame = browsers.get(v.browser)?.frame, d = frame?.contentDocument;
+      const same = (e) => { const r = e.getBoundingClientRect(); return Math.abs(r.x - x) + Math.abs(r.y - y) + Math.abs(r.width - w) + Math.abs(r.height - h) < 2; };
+      const known = new Map();
+      const empty = (e) => {
+        if (known.has(e)) return known.get(e);
+        const c = d.defaultView.getComputedStyle(e);
+        const is = /^(DIV|SPAN|SECTION)$/.test(e.tagName) && /^(transparent|rgba[(].*, 0[)])$/.test(c.backgroundColor) && c.backgroundImage === 'none'
+          && ![...e.childNodes].some((n) => n.nodeType === 3 && n.data.trim());
+        known.set(e, is);
+        return is;
+      };
+      let holes = '';
+      for (let j = 0; j < ROWS; j++) for (let i = 0; i < COLUMNS; i++) {
+        const px = x + (i + 0.5) * w / COLUMNS, py = y + (j + 0.5) * h / ROWS;
+        let open = false;
+        if (d && document.elementFromPoint(px, py) === frame) for (const e of d.elementsFromPoint(px, py)) { if (same(e)) { open = true; break; } if (!empty(e)) break; }
+        holes += open ? '1' : '0';
+      }
+      if (holes !== v.holes) { v.holes = holes; v.tell('holes', holes, COLUMNS); }
+    }
+  };
+  const watch = () => {
+    const any = [...views.values()].some((v) => v.shown && v.bounds);
+    if (any === !!watching) return;
+    if (any) watching = setInterval(look, 150); else { clearInterval(watching); watching = 0; }
+    clear();
   };
   const place = (client, name, f) => {
     const path = name.replace(/^SteamClient[.]/, '').split('.');
@@ -302,6 +383,8 @@
     for (const all of [buttons, sticks]) for (const l of all) if (l.browser === id) all.delete(l);
     b.frame.contentWindow?.dispatchEvent(new Event('beforeunload'));
     b.frame.contentWindow?.dispatchEvent(new Event('unload'));
+    for (const [n, v] of views) if (v.browser === id) { if (typesTo === v) typesTo = null; views.delete(n); v.tell('destroy'); }
+    watch();
     b.frame.remove();
     send(CMD.Close, id, new Writer().int(1, id));
   }
@@ -366,6 +449,7 @@
       if (f[4]) p.reject(str(f[4]));
       else p.resolve(f[5] ? toValue(f[5][0], windowOf(f, id)) : undefined);
     },
+    SetCookie(f) { native({ cookie: [str(f[1]), str(f[2]), str(f[3]), str(f[4]), num(f[5]), num(f[6]), num(f[7])] }); },
     JSReleaseCallback(f) { functions.delete(num(f[3])); },
     JSRaiseException(f) { problem('Steam: ' + str(f[3])); },
     SetLocalFileRequestMapping(f) {
@@ -380,7 +464,7 @@
   window.__host = (list) => {
     for (const [cmd, browser, body] of list) {
       const name = names[cmd];
-      if (!on[name]) { if (!(unknown[cmd] = (unknown[cmd] || 0) + 1, unknown[cmd] > 1)) log(`message ${cmd} for ${browser}, ${body.length * 0.75 | 0} bytes, not handled ${body.slice(0, 60)}`); continue; }
+      if (!on[name]) { if (!(unknown[cmd] = (unknown[cmd] || 0) + 1, unknown[cmd] > 1)) log(`message ${cmd} for ${browser}, ${body.length * 0.75 | 0} bytes, not handled`); continue; }
       try { on[name](read(fromB64(body)), browser); } catch (e) { problem(name + ': ' + (e.stack || e)); }
     }
   };
@@ -408,6 +492,7 @@
   const edits =(e, w) => e instanceof w.HTMLTextAreaElement || (e instanceof w.HTMLInputElement && e.selectionStart !== null) || e.isContentEditable;
   // A key by Windows' number and its name, or a text, for the window in front
   window.__type = (code, key, text) => {
+    if (typesTo) { typesTo.tell('type', code, key, text); return; }
     const front = [...browsers.values()].filter((b) => b.frame.isConnected && b.frame.style.visibility !== 'hidden').sort((a, b) => b.frame.style.zIndex - a.frame.style.zIndex)[0];
     const w = front?.frame.contentWindow, d = w?.document;
     if (!d) return;
@@ -424,7 +509,7 @@
       if (text) d.execCommand('insertText', false, text);
       else if (code === 8) d.execCommand('delete');
       else if (code === 46) d.execCommand('forwardDelete');
-      else if (code === 13) { if (line) at.form?.requestSubmit(); else if (field) d.execCommand('insertLineBreak'); else at.click?.(); }
+      else if (code === 13) { if (line) { at.dispatchEvent(new w.Event('change', { bubbles: true })); at.form?.requestSubmit(); } else if (field) d.execCommand('insertLineBreak'); else at.click?.(); }
       else if (code === 37 || code === 39) { if (field) w.getSelection().modify('move', code === 37 ? 'backward' : 'forward', 'character'); }
       typed.delete(w);
     }
@@ -444,7 +529,8 @@
     document.body.style.filter = on && over ? `sepia(${Math.min(1, Math.max(r, g, b) - Math.min(r, g, b)).toFixed(3)}) brightness(${((r + g + b) / 3).toFixed(3)})` : '';
   };
   window.__night = (colour) => { night = colour; dim(); };
-  window.__over = (on) => { document.body.style.background = on ? 'transparent' : '#000'; over = on; dim(); };  // over a game
+  function clear() { document.body.style.background = over || watching ? 'transparent' : '#000'; }
+  window.__over = (on) => { over = on; clear(); dim(); };  // over a game
   // For development: a script's answer as text
   window.__try = async (code) => { const w = own?.frame.contentWindow, r = await w.eval(code); return typeof r === 'string' ? r : JSON.stringify(r) ?? 'undefined'; };
   window.__status = () => JSON.stringify({
