@@ -3,6 +3,7 @@
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
 #include <windows.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,6 +27,7 @@ static VkDevice device;
 static VkQueue queue;
 static VkCommandBuffer cmd;
 static VkPhysicalDeviceMemoryProperties memory;
+static unsigned failures;
 
 static VkDeviceMemory allocate(VkMemoryRequirements need, VkMemoryPropertyFlags want) {
     VkMemoryAllocateInfo a = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, 0, need.size, 0};
@@ -154,13 +156,15 @@ static void test_bc(const char *name, VkFormat format, uint32_t block, uint32_t 
             float want[3] = {((bx * 37 + by * 11) % 256) / 255.f, ((bx * 5 + by * 53) % 256) / 255.f, ((bx * 29 + by * 17) % 256) / 255.f};
             int channels = format == VK_FORMAT_BC4_UNORM_BLOCK ? 1 : format == VK_FORMAT_BC5_UNORM_BLOCK ? 2 : 3;
             for (int k = 0; k < channels; k++) {
-                float off = got[((size_t)y * w + x) * 4 + k] - want[k];
-                if (off < 0) off = -off;
-                if (off > worst) worst = off;
+                float off = fabsf(got[((size_t)y * w + x) * 4 + k] - want[k]);
+                worst = fmaxf(worst, isfinite(off) ? off : INFINITY);
             }
         }
     if (worst < 0.04f) printf("vktest: %s %ux%u ok (worst %.3f)\n", name, w, h, worst);
-    else printf("vktest: %s %ux%u FAILED (worst %.3f, first %.2f %.2f %.2f)\n", name, w, h, worst, got[0], got[1], got[2]);
+    else {
+        ++failures;
+        printf("vktest: %s %ux%u FAILED (worst %.3f, first %.2f %.2f %.2f)\n", name, w, h, worst, got[0], got[1], got[2]);
+    }
     fflush(stdout);
 }
 
@@ -275,7 +279,11 @@ static void test_geometry(void) {
         &vp, &rs, &ms, 0, &cb, &ds, layout};
     VkPipeline pipeline;
     VkResult made = vkCreateGraphicsPipelines(device, 0, 1, &pc, 0, &pipeline);
-    if (made) { printf("vktest: geometry shader FAILED (pipeline %d)\n", made); return; }
+    if (made) {
+        ++failures;
+        printf("vktest: geometry shader FAILED (pipeline %d)\n", made);
+        return;
+    }
     begin();
     barrier(target, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
     VkRenderingAttachmentInfo color = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, 0, view, VK_IMAGE_LAYOUT_GENERAL};
@@ -296,7 +304,9 @@ static void test_geometry(void) {
     submit();
     const uint32_t *pixel = map;
     uint32_t a = pixel[32 * 64 + 32], b = pixel[64 * 64 + 32 * 64 + 32];
-    printf("vktest: geometry shader %s (layer 0 %08x, layer 1 %08x)\n", a == 0xffff0000u && b == 0xff00ff00u ? "ok" : "FAILED", a, b);
+    int ok = a == 0xffff0000u && b == 0xff00ff00u;
+    if (!ok) ++failures;
+    printf("vktest: geometry shader %s (layer 0 %08x, layer 1 %08x)\n", ok ? "ok" : "FAILED", a, b);
     fflush(stdout);
 }
 
@@ -312,7 +322,9 @@ static void test_timestamps(void) {
     uint64_t t[3] = {0};
     for (int i = 0; i < 3; i++)
         CHECK(vkGetQueryPoolResults(device, pool, at[i], 1, 8, &t[i], 8, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT));
-    printf("vktest: timestamps %s (%llu %llu %llu)\n", t[0] && t[1] && t[2] ? "ok" : "FAILED",
+    int ok = t[0] && t[1] && t[2];
+    if (!ok) ++failures;
+    printf("vktest: timestamps %s (%llu %llu %llu)\n", ok ? "ok" : "FAILED",
            (unsigned long long)t[0], (unsigned long long)t[1], (unsigned long long)t[2]);
 }
 
@@ -358,5 +370,5 @@ int main(void) {
     test_timestamps();
     printf("vktest: done\n");
     fflush(stdout);
-    return 0;
+    return failures ? EXIT_FAILURE : EXIT_SUCCESS;
 }
