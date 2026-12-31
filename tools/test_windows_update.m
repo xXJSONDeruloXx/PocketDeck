@@ -77,7 +77,7 @@ int main(void) { @autoreleasepool {
     NSData *incomplete = [[NSData alloc] initWithBase64EncodedString:@"UEsDBBQAAAAAAAAAIQDuQOUFBwAAAAcAAAAXAAAAbGVnYWN5Y29tcGF0L3NhbXBsZS50eHRmaXh0dXJlUEsBAhQDFAAAAAAAAAAhAO5A5QUHAAAABwAAABcAAAAAAAAAAAAAAIABAAAAAGxlZ2FjeWNvbXBhdC9zYW1wbGUudHh0UEsFBgAAAAABAAEARQAAADwAAAAAAA==" options:0];
     NSData *good = [[NSData alloc] initWithBase64EncodedString:@"UEsDBBQAAAAAAAAAIQDuQOUFBwAAAAcAAAAQAAAAbGlid2luZG93cy5keWxpYmZpeHR1cmVQSwMEFAAAAAAAAAAhAO5A5QUHAAAABwAAAA0AAAB3aW5kb3dzLnN0YXRlZml4dHVyZVBLAQIUAxQAAAAAAAAAIQDuQOUFBwAAAAcAAAAQAAAAAAAAAAAAAACAAQAAAABsaWJ3aW5kb3dzLmR5bGliUEsBAhQDFAAAAAAAAAAhAO5A5QUHAAAABwAAAA0AAAAAAAAAAAAAAIABNQAAAHdpbmRvd3Muc3RhdGVQSwUGAAAAAAIAAgB5AAAAZwAAAAAA" options:0];
     int failed=0;
-    NSArray *cases=@[@"first",@"replace",@"commit-error",@"wrong-size",@"wrong-hash",@"stale-zip",@"http",@"malformed",@"staging",@"incomplete",@"prepared",@"prepared-error",@"prepared-web",@"prepared-proton",@"prepared-loader",@"fallback",@"fallback-hash",@"fallback-offline",@"insecure"];
+    NSArray *cases=@[@"first",@"replace",@"commit-error",@"wrong-size",@"wrong-hash",@"stale-zip",@"http",@"malformed",@"staging",@"incomplete",@"prepared",@"prepared-error",@"prepared-web",@"prepared-proton",@"prepared-loader",@"prepared-i386",@"prepared-arm",@"prepared-compat",@"prepared-cert",@"prepared-list",@"prepared-ec",@"prepared-driver",@"fallback",@"fallback-hash",@"fallback-offline",@"insecure"];
     for (NSString *name in cases) @autoreleasepool {
         scenario=name;
         requests=0;
@@ -90,7 +90,14 @@ int main(void) { @autoreleasepool {
         if (!first && (![FM createDirectoryAtPath:live withIntermediateDirectories:NO attributes:nil error:nil] ||
                        ![good writeToFile:old atomically:YES])) abort();
         BOOL personal=[name hasPrefix:@"prepared"];
-        NSString *marker=[name isEqual:@"prepared-loader"] ? @"libwindows.dylib" :
+        NSString *marker=[name isEqual:@"prepared-ec"] ? @"arm64ec-windows/ntdll.dll" :
+            [name isEqual:@"prepared-driver"] ? @"libvulkan_kosmickrisp.dylib" :
+            [name isEqual:@"prepared-i386"] ? @"i386-windows/ntdll.dll" :
+            [name isEqual:@"prepared-arm"] ? @"aarch64-windows/bcrypt.dll" :
+            [name isEqual:@"prepared-compat"] ? @"compat" :
+            [name isEqual:@"prepared-cert"] ? @"cacert.pem" :
+            [name isEqual:@"prepared-list"] ? @"without.txt" :
+            [name isEqual:@"prepared-loader"] ? @"libwindows.dylib" :
             [name isEqual:@"prepared-web"] ? @"web/index.html" :
             [name isEqual:@"prepared-proton"] ? @"prepared/lib/wine/aarch64-windows/proton.dylib" : @"aarch64-windows/code.dylib";
         NSString *personalFile=[live stringByAppendingPathComponent:marker];
@@ -120,7 +127,7 @@ int main(void) { @autoreleasepool {
             printf("personalKept=%d selectedClassic=%d\n",kept,[windows_folder() isEqual:live]);
             pass &= kept && [windows_folder() isEqual:live] && !prepared_windows();
             if (kept && success) {
-                if (![FM removeItemAtPath:([name isEqual:@"prepared-loader"] ? personalFile : personalFile.stringByDeletingLastPathComponent) error:nil]) abort();
+                if (![FM removeItemAtPath:(![marker containsString:@"/"] ? personalFile : personalFile.stringByDeletingLastPathComponent) error:nil]) abort();
                 pass &= [windows_folder() isEqual:live] && windows_here();
             }
         }
