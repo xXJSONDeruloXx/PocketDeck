@@ -1,8 +1,8 @@
 {
  "urls": [
-  "https://gitlab.com/api/v4/projects/droiddeck%2FDroidDeck-iOS/packages/generic/release-files/windows-194092cd40ec/windows-194092cd40ec.zip",
-  "https://github.com/Droid-Deck/DroidDeck-iOS/releases/download/windows-194092cd40ec/windows-194092cd40ec.zip"
+  "https://gitlab.com/api/v4/projects/droiddeck%2FDroidDeck-iOS/packages/generic/release-files/windows-878ec9268461/windows-878ec9268461.zip",
+  "https://github.com/Droid-Deck/DroidDeck-iOS/releases/download/windows-878ec9268461/windows-878ec9268461.zip"
  ],
- "sha256": "194092cd40ec3401c108c076af51a98f4f977cb84651d658a356f4e363bc60e4",
- "size": 55420060
+ "sha256": "878ec926846151f2dd49637b2d11dc62a0758de0a860f075d627930ca9443501",
+ "size": 55722126
 }
