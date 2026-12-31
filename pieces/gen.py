@@ -230,6 +230,8 @@ def common(bits):
         for k in (0xd53b4200, 0xd51b4200, 0xd53b4400, 0xd51b4400, 0xd53b4420, 0xd51b4420, 0xd53bd040, 0xd53bd060):  # nzcv, fpcr, fpsr, the thread's own
             yield k | r
         if r != 31:
+            for k in (0xd53be000, 0xd53be040, 0xd53be0c0, 0xd53b2400, 0xd53b2420, 0xd50b7420, 0xd50b7a20, 0xd50b7b20, 0xd50b7c20, 0xd50b7e20):  # the clocks, rndr, dc
+                yield k | r
             yield 0x10000000 | r
             for k in (0xd61f0000, 0xd63f0000, 0xd65f0000):
                 yield k | r << 5
