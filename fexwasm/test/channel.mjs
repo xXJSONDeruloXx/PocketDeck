@@ -8,7 +8,7 @@ for (const fail of ["", "open", "truncate", "write", "flush", "map", "later", "r
     let closed = 0, removed = 0, over = 0, reports = 0;
     const step = name => { if (fail === name) throw Error(name); };
     const handle = {
-        truncate() { step("truncate"); }, write() { step("write"); }, flush() { step("flush"); },
+        truncate() { step("truncate"); }, write(view) { step("write"); return view.length; }, flush() { step("flush"); },
         close() { ++closed; step("close"); }
     };
     const root = {

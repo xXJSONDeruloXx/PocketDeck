@@ -2,6 +2,17 @@
 import { borrower, run } from "./worker.mjs";
 import { later } from "./later.mjs";
 const ask = path => { const x = new XMLHttpRequest(); x.open("GET", path, false); x.send(); return x.responseText; };
+// OPFS returns bytes transferred. A short payload must never reach reply's
+// sequence publication, and a short read must not reuse a previous message.
+function transfer(file, op, view, at) {
+    while (view.byteLength) {
+        const n = file[op](view, { at });
+        if (n === view.byteLength) return;
+        if (!Number.isInteger(n) || n <= 0 || n > view.byteLength) throw Error(`channel ${op} stalled`);
+        at += n;
+        view = view.subarray(n);
+    }
+}
 onmessage = async ({ data: { p, thread, memory, helpers, bells, flags } }) => {
     const shared = borrower(flags, data => postMessage(data));
     onmessage = ({ data }) => shared.message(data);
@@ -16,7 +27,7 @@ onmessage = async ({ data: { p, thread, memory, helpers, bells, flags } }) => {
         root = await navigator.storage.getDirectory();
         file = await (await root.getFileHandle(name, { create: true })).createSyncAccessHandle();
         file.truncate(size + 4096);
-        file.write(new TextEncoder().encode(name), { at: size });
+        transfer(file, "write", new TextEncoder().encode(name), size);
         file.flush();
         const answer = ask(`/channel?p=${p}&n=${thread}&magic=${name}`);
         if (answer !== "ok") throw Error(answer);
@@ -56,8 +67,8 @@ onmessage = async ({ data: { p, thread, memory, helpers, bells, flags } }) => {
                 while (count--) places.push(new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]))));
                 if (Atomics.load(bells, 1)) say(`collected in ${(between - from).toFixed(0)} ms, ${tries} tries, ${places.length} places in ${(performance.now() - between).toFixed(0)} ms`);
             },
-            read: (view, at) => file.read(view, { at }),
-            write: (view, at) => file.write(view, { at }),
+            read: (view, at) => transfer(file, "read", view, at),
+            write: (view, at) => transfer(file, "write", view, at),
             idle: spins => {
                 if (!spins) { rung = Atomics.load(bells, bell); since = 0; }
                 if (spins < 1000) return;
