@@ -208,6 +208,13 @@
     for (const v of views.values()) {
       if (!v.shown || !v.bounds) continue;
       const [x, y, w, h] = v.bounds, frame = browsers.get(v.browser)?.frame, d = frame?.contentDocument;
+      // HideWindow hides the frame, even if its BrowserView is still shown.
+      // Revoke its hit area immediately and rescan normally when shown again.
+      if (!d || frame.style?.visibility === 'hidden') {
+        const closed = '0'.repeat(COLUMNS * ROWS);
+        if (v.holes !== closed) { v.holes = closed; v.tell('holes', closed, COLUMNS); }
+        continue;
+      }
       // A box can occur at all 240 points. Cache only for this synchronous scan.
       const known = new Map(), matches = new Map();
       const same = (e) => {
@@ -229,7 +236,7 @@
       for (let j = 0; j < ROWS; j++) for (let i = 0; i < COLUMNS; i++) {
         const px = x + (i + 0.5) * w / COLUMNS, py = y + (j + 0.5) * h / ROWS;
         let open = false;
-        if (d && document.elementFromPoint(px, py) === frame) for (const e of d.elementsFromPoint(px, py)) { if (same(e)) { open = true; break; } if (!empty(e)) break; }
+        if (document.elementFromPoint(px, py) === frame) for (const e of d.elementsFromPoint(px, py)) { if (same(e)) { open = true; break; } if (!empty(e)) break; }
         holes += open ? '1' : '0';
       }
       if (holes !== v.holes) { v.holes = holes; v.tell('holes', holes, COLUMNS); }
