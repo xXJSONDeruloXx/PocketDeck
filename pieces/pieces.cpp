@@ -579,6 +579,9 @@ static bool chain(Cell *c) {
     const Plan p(w, pc);
     if (!p.good) return false;
     std::lock_guard g(memory);
+    // Another thread can have published the chain while we made the plan.
+    // Re-enter through the cell. changed() resets it to other on invalidation.
+    if (__atomic_load_n(&c->piece, __ATOMIC_ACQUIRE) != other) return true;
     if (chainsUsed + p.count * sizeof(Cell) > chainsReady) {
         if (chainsReady == kChains || !commit(chains + chainsReady, 1 << 20)) return false;
         chainsReady += 1 << 20;
