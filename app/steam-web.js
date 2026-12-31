@@ -376,17 +376,21 @@
   let top = 100, nextBrowser = 1;
   const raise = (id) => { const f = browsers.get(id)?.frame; if (f) f.style.zIndex = ++top; };
   const show = (id, on) => { const f = browsers.get(id)?.frame; if (f) f.style.visibility = on ? '' : 'hidden'; };
-  function closeBrowser(id) {
+  function closeBrowser(id, fromSteam = false) {
     const b = browsers.get(id);
     if (!b) return;
     browsers.delete(id);
     for (const all of [buttons, sticks]) for (const l of all) if (l.browser === id) all.delete(l);
-    b.frame.contentWindow?.dispatchEvent(new Event('beforeunload'));
-    b.frame.contentWindow?.dispatchEvent(new Event('unload'));
+    if (!fromSteam) {
+      b.frame.contentWindow?.dispatchEvent(new Event('beforeunload'));
+      b.frame.contentWindow?.dispatchEvent(new Event('unload'));
+    }
+    if (own === b) own = null;
+    b.frame.onload = null;
     for (const [n, v] of views) if (v.browser === id) { if (typesTo === v) typesTo = null; views.delete(n); v.tell('destroy'); }
     watch();
     b.frame.remove();
-    send(CMD.Close, id, new Writer().int(1, id));
+    if (!fromSteam) send(CMD.Close, id, new Writer().int(1, id));
   }
 
   window.__adopt = (w, id) => {
@@ -435,9 +439,9 @@
       log(`browser ${id} created, type ${num(f[10])}`);
       send(CMD.BrowserCreateResponse, id, new Writer().int(1, id).int(2, num(f[1])));
       send(CMD.BrowserReady, id, new Writer().int(1, id));
-      if (f[14]) setTimeout(() => load(b, str(f[14])), 300);
+      if (f[14]) setTimeout(() => { if (browsers.get(id) === b) load(b, str(f[14])); }, 300);
     },
-    BrowserRemove(f, id) { browsers.get(id)?.frame.remove(); browsers.delete(id); },
+    BrowserRemove(f, id) { closeBrowser(id, true); },
     PostURL(f, id) { const b = browsers.get(id); if (b) load(b, str(f[2])); },
     Reload(f, id) { browsers.get(id)?.frame.contentWindow.location.reload(); },
     ExecuteJavaScript(f, id) { browsers.get(id)?.frame.contentWindow?.eval(str(f[2])); },
