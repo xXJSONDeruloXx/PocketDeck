@@ -18,6 +18,10 @@ info["CFBundleShortVersionString"] = version
 info["CFBundleVersion"] = os.environ.get("BUILD_NUMBER", "1")
 standalone = os.environ.get("STANDALONE")
 if standalone:
+    if not os.environ.get("WINDOWS_PACK"):
+        raise SystemExit("STANDALONE needs WINDOWS_PACK from the same stage (tools/pack_standalone.py)")
+    with open(os.environ["WINDOWS_PACK"], "rb") as f:
+        windows_pack = f.read()
     info["DDStandalone"] = True
     if os.environ.get("DEVELOPMENT"):
         info["DDDevelopment"] = True
@@ -28,7 +32,7 @@ files = [os.path.join(build, n) for n in (("DroidDeck",) if standalone else ("Dr
 files += [os.path.join(app, n) for n in sorted(os.listdir(app)) if n.endswith(".png") or n in ("angle.metal", "unlock.js", "windows-pack.json", "DroidDeck Mobile Data.shortcut")]
 files += [os.path.join(app, "..", n) for n in ("LICENSE", "NOTICE.md")]
 if standalone:
-    files = [f for f in files if os.path.basename(f) not in ("unlock.js", *(["windows-pack.json"] if os.environ.get("WINDOWS_PACK") else []), "DroidDeck Mobile Data.shortcut", "angle.metal")]
+    files = [f for f in files if os.path.basename(f) not in ("unlock.js", "windows-pack.json", "DroidDeck Mobile Data.shortcut", "angle.metal")]
 steam = os.environ.get("LOCAL_SIGNED_STEAM")
 if steam and standalone:
     raise SystemExit("The app that needs no unlock has no files of Valve's")
@@ -58,9 +62,7 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=int(os.enviro
             "NSPrivacyTracking": False, "NSPrivacyTrackingDomains": [], "NSPrivacyCollectedDataTypes": [],
             "NSPrivacyAccessedAPITypes": [{"NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategory" + k, "NSPrivacyAccessedAPITypeReasons": v}
                                           for k, v in reasons.items()]}), 0o644)
-        if os.environ.get("WINDOWS_PACK"):
-            with open(os.environ["WINDOWS_PACK"], "rb") as f:
-                add("windows-pack.json", f.read(), 0o644)
+        add("windows-pack.json", windows_pack, 0o644)
         add("steam-build.txt", json.loads(packages)["version"].encode(), 0o644)
         def framework(path):  # the App Store takes a library only like this
             name = os.path.basename(path).removesuffix(".dylib")
