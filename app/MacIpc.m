@@ -345,6 +345,7 @@ EX int Zlat_IsSteamOS(void) { return 1; }
 static char platform[32];
 EX const char *ZetPlatformName(bool *is_64bit) {
     const char *(*real)(bool *) = dlsym(RTLD_DEFAULT, "GetPlatformName");
+    if (is_64bit) *is_64bit = true;  // without the unlock Valve's own is not there to say it, and Steam leaves out games that are for 64-bit systems only
     strlcpy(platform, real ? real(is_64bit) : "macos", sizeof platform);
     return platform;
 }
