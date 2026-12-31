@@ -25,7 +25,7 @@ extern bool valve_open(NSString *folder, NSString *links);
 extern void *valve_load(const char *name), *valve_symbol(const char *library, const char *name);
 extern bool valve_pieces(NSString *folder, NSString *words);
 extern int (*valve_program(const char *name))(int, char **);
-extern NSString *own_folder(void);
+extern NSString *own_folder(void), *own_library(NSString *name);
 extern void *shell_view(const char *path, size_t *size, bool *known);
 extern uint64_t game_pictures(void);
 extern bool cef_host_drawn(void);
@@ -382,7 +382,7 @@ static void run(void) {
     // SteamOS's own first setup is about plugging in a keyboard and updating the system.
     for (NSString *n in @[@"CompletedOOBEStage1", @"CompletedOOBE"]) registry_default(n, @"1");
     if ([NSFileManager.defaultManager fileExistsAtPath:[documents stringByAppendingPathComponent:@"leaks.txt"]]) leaks_start();
-    NSString *shim = [own_folder() stringByAppendingPathComponent:@"libMacShim.dylib"];
+    NSString *shim = own_library(@"libMacShim");
     if (!shell_signed()) shell_view(shim.fileSystemRepresentation, NULL, NULL);
     void *lib = dlopen(shim.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL);
     if (!lib) { probe_log("FAILED libMacShim %s", dlerror()); return; }
@@ -453,7 +453,7 @@ EX void app_stage(UIWindow *window, NSString *valve) {
     NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0];
     log_fd = open([docs stringByAppendingPathComponent:@"stage.log"].UTF8String, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSString *shim = [own_folder() stringByAppendingPathComponent:@"libMacShim.dylib"];
+        NSString *shim = own_library(@"libMacShim");
         void *lib = dlopen(shim.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL);
         if (!lib) probe_log("shim: %s", dlerror());
         bool ok = lib && valve_stage(valve, [docs stringByAppendingPathComponent:@"steam-stage"]);

@@ -371,6 +371,8 @@ void vulkan_prepare(void (*log)(const char *, ...)) {
     if (![MTLCreateSystemDefaultDevice() supportsFamily:(MTLGPUFamily)5002 /* Metal 4 */] || !dladdr(vulkan_prepare, &here)) return;
     CFTimeInterval began = CFAbsoluteTimeGetCurrent();
     NSString *path = [[@(here.dli_fname) stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"libvulkan_kosmickrisp.dylib"];
+    NSString *(*own)(NSString *) = dlsym(RTLD_DEFAULT, "own_library");  // where it is a framework
+    if (own && [NSFileManager.defaultManager fileExistsAtPath:own(@"libvulkan_kosmickrisp")]) path = own(@"libvulkan_kosmickrisp");
     void *(*view)(const char *, size_t *, bool *) = dlsym(RTLD_DEFAULT, "shell_view");
     if (view) view(path.fileSystemRepresentation, NULL, NULL);
     void *lib = dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_LOCAL);

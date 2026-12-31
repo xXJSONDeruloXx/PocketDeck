@@ -26,6 +26,17 @@ static void *system_function(const char *name) {
     return dlsym(library, name);
 }
 #define REAL(name) ({ static __typeof__(&name) f; if (!f) f = (__typeof__(&name))system_function(#name); f; })
+#ifdef PUBLIC_ONLY  // fexwasm/wine/public.m
+extern const char *placed(const char *path, char *whole);
+extern uint64_t socket_number(int fd, bool fresh);
+#define WHOLE(path) placed(path, (char[PATH_MAX]){0})
+#define MACH(name) REAL(vm_##name)
+#define OURS __attribute__((visibility("hidden")))
+#else
+#define MACH(name) REAL(mach_vm_##name)
+#define OURS
+#define WHOLE(path) (path)
+#endif
 static bool unclean;  // something is left that the next program could not live with
 static bool started;
 
@@ -138,25 +149,25 @@ int munmap(void *at, size_t size) {
 }
 #define AND_MARK(call, at, size) kern_return_t bad = call; if (!bad) mark(*(at), size, WINE); return bad
 kern_return_t vm_allocate(vm_map_t task, vm_address_t *at, vm_size_t size, int flags) { AND_MARK(REAL(vm_allocate)(task, at, size, flags), at, size); }
-kern_return_t mach_vm_allocate(vm_map_t task, mach_vm_address_t *at, mach_vm_size_t size, int flags);
-kern_return_t mach_vm_allocate(vm_map_t task, mach_vm_address_t *at, mach_vm_size_t size, int flags) { AND_MARK(REAL(mach_vm_allocate)(task, at, size, flags), at, size); }
+OURS kern_return_t mach_vm_allocate(vm_map_t task, mach_vm_address_t *at, mach_vm_size_t size, int flags);
+kern_return_t mach_vm_allocate(vm_map_t task, mach_vm_address_t *at, mach_vm_size_t size, int flags) { AND_MARK(MACH(allocate)(task, at, size, flags), at, size); }
 kern_return_t vm_map(vm_map_t task, vm_address_t *at, vm_size_t size, vm_address_t mask, int flags, mem_entry_name_port_t object, vm_offset_t offset, boolean_t copy, vm_prot_t now, vm_prot_t most, vm_inherit_t inherit) {
     AND_MARK(REAL(vm_map)(task, at, size, mask, flags, object, offset, copy, now, most, inherit), at, size);
 }
-kern_return_t mach_vm_map(vm_map_t task, mach_vm_address_t *at, mach_vm_size_t size, mach_vm_offset_t mask, int flags, mem_entry_name_port_t object, memory_object_offset_t offset, boolean_t copy, vm_prot_t now, vm_prot_t most, vm_inherit_t inherit);
+OURS kern_return_t mach_vm_map(vm_map_t task, mach_vm_address_t *at, mach_vm_size_t size, mach_vm_offset_t mask, int flags, mem_entry_name_port_t object, memory_object_offset_t offset, boolean_t copy, vm_prot_t now, vm_prot_t most, vm_inherit_t inherit);
 kern_return_t mach_vm_map(vm_map_t task, mach_vm_address_t *at, mach_vm_size_t size, mach_vm_offset_t mask, int flags, mem_entry_name_port_t object, memory_object_offset_t offset, boolean_t copy, vm_prot_t now, vm_prot_t most, vm_inherit_t inherit) {
-    AND_MARK(REAL(mach_vm_map)(task, at, size, mask, flags_there(*at, size, flags), object, offset, copy, now, most, inherit), at, size);
+    AND_MARK(MACH(map)(task, at, size, mask, flags_there(*at, size, flags), object, offset, copy, now, most, inherit), at, size);
 }
 kern_return_t vm_remap(vm_map_t task, vm_address_t *at, vm_size_t size, vm_address_t mask, int flags, vm_map_t from, vm_address_t source, boolean_t copy, vm_prot_t *now, vm_prot_t *most, vm_inherit_t inherit) {
     AND_MARK(REAL(vm_remap)(task, at, size, mask, flags, from, source, copy, now, most, inherit), at, size);
 }
-kern_return_t mach_vm_remap(vm_map_t task, mach_vm_address_t *at, mach_vm_size_t size, mach_vm_offset_t mask, int flags, vm_map_t from, mach_vm_address_t source, boolean_t copy, vm_prot_t *now, vm_prot_t *most, vm_inherit_t inherit);
+OURS kern_return_t mach_vm_remap(vm_map_t task, mach_vm_address_t *at, mach_vm_size_t size, mach_vm_offset_t mask, int flags, vm_map_t from, mach_vm_address_t source, boolean_t copy, vm_prot_t *now, vm_prot_t *most, vm_inherit_t inherit);
 kern_return_t mach_vm_remap(vm_map_t task, mach_vm_address_t *at, mach_vm_size_t size, mach_vm_offset_t mask, int flags, vm_map_t from, mach_vm_address_t source, boolean_t copy, vm_prot_t *now, vm_prot_t *most, vm_inherit_t inherit) {
-    AND_MARK(REAL(mach_vm_remap)(task, at, size, mask, flags, from, source, copy, now, most, inherit), at, size);
+    AND_MARK(MACH(remap)(task, at, size, mask, flags, from, source, copy, now, most, inherit), at, size);
 }
 kern_return_t vm_deallocate(vm_map_t task, vm_address_t at, vm_size_t size) { mark(at, size, false); return touches_lent(at, size) ? give_back(at, size) : REAL(vm_deallocate)(task, at, size); }
-kern_return_t mach_vm_deallocate(vm_map_t task, mach_vm_address_t at, mach_vm_size_t size);
-kern_return_t mach_vm_deallocate(vm_map_t task, mach_vm_address_t at, mach_vm_size_t size) { mark(at, size, false); return touches_lent(at, size) ? give_back(at, size) : REAL(mach_vm_deallocate)(task, at, size); }
+OURS kern_return_t mach_vm_deallocate(vm_map_t task, mach_vm_address_t at, mach_vm_size_t size);
+kern_return_t mach_vm_deallocate(vm_map_t task, mach_vm_address_t at, mach_vm_size_t size) { mark(at, size, false); return touches_lent(at, size) ? give_back(at, size) : MACH(deallocate)(task, at, size); }
 // A place that was given back where it does not show here belongs to somebody else by now: the system's malloc says so in the kind of the memory.
 static bool somebody_elses(int kind) { return (kind >= 2 && kind <= 12) || kind == VM_MEMORY_STACK; }
 static void check_places(void) {
@@ -266,18 +277,24 @@ static size_t drop_heap(void) {
 // Files. Only what Wine opens; whoever closes one, its number may be somebody else's from then on. So Wine closes nothing else: it could be Steam's.
 enum { FILES = 10240 };
 static uint64_t file[FILES];  // the system's number for the file itself: some are closed where it does not show here, and then somebody else has theirs
+#ifndef PUBLIC_ONLY
 extern int proc_pidfdinfo(int pid, int fd, int what, void *to, int size);
-static uint64_t file_number(int fd) {
-    struct stat s;
+static uint64_t socket_number(int fd, bool fresh) {
     char about[1024];
+    return proc_pidfdinfo(getpid(), fd, 3, about, sizeof about) >= 168 ? *(uint64_t *)(about + 160) : 0;  // PROC_PIDFDSOCKETINFO: soi_so
+}
+#endif
+static uint64_t number(int fd, bool fresh) {
+    struct stat s;
     if (fstat(fd, &s)) return 0;
-    if (S_ISSOCK(s.st_mode)) return proc_pidfdinfo(getpid(), fd, 3, about, sizeof about) >= 168 ? *(uint64_t *)(about + 160) : 0;  // PROC_PIDFDSOCKETINFO: soi_so
+    if (S_ISSOCK(s.st_mode)) return socket_number(fd, fresh);
     return s.st_ino ^ (uint64_t)s.st_dev << 40 ^ (uint64_t)s.st_mode << 24;
 }
-static int opened(int fd, bool ours) { if (fd >= 0 && fd < FILES) file[fd] = ours ? file_number(fd) ?: 1 : 0; return fd; }  // 1: a file that has no number
+static uint64_t file_number(int fd) { return number(fd, false); }
+static int opened(int fd, bool ours) { if (fd >= 0 && fd < FILES) file[fd] = ours ? number(fd, true) ?: 1 : 0; return fd; }  // 1: a file that has no number
 #define CLOSED(fd) opened(fd, false)
-int open(const char *path, int flags, ...) { va_list l; va_start(l, flags); int mode = flags & O_CREAT ? va_arg(l, int) : 0; va_end(l); return opened(REAL(open)(path, flags, mode), WINE); }
-int openat(int at, const char *path, int flags, ...) { va_list l; va_start(l, flags); int mode = flags & O_CREAT ? va_arg(l, int) : 0; va_end(l); return opened(REAL(openat)(at, path, flags, mode), WINE); }
+int open(const char *path, int flags, ...) { va_list l; va_start(l, flags); int mode = flags & O_CREAT ? va_arg(l, int) : 0; va_end(l); return opened(REAL(open)(WHOLE(path), flags, mode), WINE); }
+int openat(int at, const char *path, int flags, ...) { va_list l; va_start(l, flags); int mode = flags & O_CREAT ? va_arg(l, int) : 0; va_end(l); return opened(REAL(openat)(at, at == AT_FDCWD ? WHOLE(path) : path, flags, mode), WINE); }
 int mkstemp(char *path) { return opened(REAL(mkstemp)(path), WINE); }
 int socket(int domain, int type, int protocol) { return opened(REAL(socket)(domain, type, protocol), WINE); }
 int accept(int fd, struct sockaddr *from, socklen_t *size) { return opened(REAL(accept)(fd, from, size), WINE); }
@@ -318,7 +335,7 @@ enum { STREAMS = 64 };
 static FILE *stream[STREAMS];  // Wine's; what it still has open is closed as a stream, not as a file
 static void swap_stream(FILE *from, FILE *to) { for (int i = 0; i < STREAMS; i++) if (__sync_bool_compare_and_swap(&stream[i], from, to)) return; }
 FILE *fopen(const char *path, const char *how) {
-    FILE *f = REAL(fopen)(path, how);
+    FILE *f = REAL(fopen)(WHOLE(path), how);
     if (f) { CLOSED(fileno(f)); if (WINE) swap_stream(NULL, f); }
     return f;
 }

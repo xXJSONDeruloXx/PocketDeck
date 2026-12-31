@@ -8,7 +8,13 @@ FROM, ROOT = map(pathlib.Path, sys.argv[1:3])
 HERE = pathlib.Path(__file__).resolve().parent.parent
 
 
+changed = set()
+
+
 def change(path, pairs):
+    if path in changed:  # it would undo the first one
+        raise SystemExit(f"{path}: changed in two places")
+    changed.add(path)
     f = ROOT / path
     s = (FROM / path).read_text()
     for old, new in pairs:
@@ -368,6 +374,8 @@ change("build/ntdll-unix/signal_arm64_ios.c", [
      "                if (!thread_get_state( thread, ARM_EXCEPTION_STATE64, (thread_state_t)&why, &size ) &&\n"
      "                    why.__esr >> 26 == 0x24 && (why.__esr & 0x40) && fexwasm_serve( (void *)fault_addr )) handled = 1;\n"
      "            }\n"),
+    # A name in the log that Apple does not publish
+    ('    if (strstr(sym, "__ulock_wait"))        return "ulock_wait(futex)";\n', '    if (strstr(sym, "ulock_wait"))          return "ulock_wait(futex)";\n'),
 ])
 
 # Memory that the GPU may write to, and the commands that make it do so. What is write-combined goes to the GPU only.
@@ -393,6 +401,27 @@ change("dxmt/src/winemetal/unix/winemetal_unix.c", [
     ("                                  deallocator:NULL];\n  } else {\n    buffer = [device newBufferWithLength:info->length",
      "                                  deallocator:both ? ^(void *at, NSUInteger size) { fexwasm_shared(at, size, 0); } : NULL];\n"
      "  } else {\n    buffer = [device newBufferWithLength:info->length"),
+    # An event that Direct3D 11 shares goes by a port, for which Metal has private calls. Both ends are in this process, so a port of our own stands for it.
+    ("@protocol MTLDeviceSPI <MTLDevice>\n\n- (id<MTLSharedEvent>)newSharedEventWithMachPort:(mach_port_t)machPort;\n\n@end\n\n"
+     "@interface MTLSharedEventHandle ()\n\n- (mach_port_t)eventPort;\n\n@end\n",
+     "static NSMutableDictionary *shared_events;\nstatic pthread_mutex_t shared_events_lock = PTHREAD_MUTEX_INITIALIZER;\n"),
+    ("  MTLSharedEventHandle *handle = [event newSharedEventHandle];\n  mach_port_t port = [handle eventPort];\n",
+     "  mach_port_t port = MACH_PORT_NULL;\n"
+     "  if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &port) != KERN_SUCCESS) return STATUS_UNSUCCESSFUL;\n"
+     "  mach_port_insert_right(mach_task_self(), port, port, MACH_MSG_TYPE_MAKE_SEND);\n"
+     "  pthread_mutex_lock(&shared_events_lock);\n  if (!shared_events) shared_events = [[NSMutableDictionary alloc] init];\n"
+     "  [shared_events setObject:event forKey:[NSNumber numberWithUnsignedInt:port]];\n  pthread_mutex_unlock(&shared_events_lock);\n"),
+    ("  \n  // The eventPort method returns a send right that's owned by the handle.\n"
+     "  // We need to add our own send right since we're keeping the port but releasing the handle.\n"
+     "  // This increments the send right count so the port remains valid.\n"
+     "  mach_port_mod_refs(mach_task_self(), port, MACH_PORT_RIGHT_SEND, 1);\n  \n  params->ret_mach_port = port;\n  [handle release];\n",
+     "  params->ret_mach_port = port;\n"),
+    ("  id<MTLDevice> device = (id<MTLDevice>)params->device;\n  id<MTLDeviceSPI> deviceSPI = (id<MTLDeviceSPI>)device;\n"
+     "  params->ret_event = (obj_handle_t)metal_owned([deviceSPI newSharedEventWithMachPort:params->mach_port]);\n",
+     "  pthread_mutex_lock(&shared_events_lock);\n"
+     "  id<MTLSharedEvent> event = [[shared_events objectForKey:[NSNumber numberWithUnsignedInt:params->mach_port]] retain];\n"
+     "  pthread_mutex_unlock(&shared_events_lock);\n"
+     "  params->ret_event = (obj_handle_t)metal_owned(event);\n"),
 ])
 
 W = "FEX/Source/Windows/WOW64/"
@@ -519,6 +548,13 @@ change("FEX/FEXCore/include/FEXCore/Utils/AllocatorHooks.h", [
      "  if (ios_fex_plain) Execute = false;\n#endif\n  // Allocate top-down"),
     ("extern uintptr_t ios_fex_jit_pool_rx;\n", "extern uintptr_t ios_fex_jit_pool_rx;\ninline bool ios_fex_plain;\n"),
 ])
+
+# What Apple does not publish and an app in its store may not name. public.m replaces the functions; these are Objective-C, which has no such way.
+# Madeira's settings for a pointer on an iPhone are both off here.
+f = ROOT / "app/Madeira/PhonePointer.m"
+s = "void madeira_phone_pointer_setup(void) {}\nconst char *madeira_phone_pointer_status(void) { return \"not used\"; }\n"
+if f.read_text() != s:
+    f.write_text(s)
 
 # Windows.m of the app
 def app():

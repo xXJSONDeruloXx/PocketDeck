@@ -24,7 +24,7 @@ if standalone:
     for key in ("LSApplicationQueriesSchemes", "NSBonjourServices"):  # only for unlocking
         info.pop(key, None)
     info["NSLocalNetworkUsageDescription"] = "Steam looks for other Steam devices on this network."
-files = [os.path.join(build, n) for n in ("DroidDeck", "app.dylib", "libMacShim.dylib")]
+files = [os.path.join(build, n) for n in (("DroidDeck",) if standalone else ("DroidDeck", "app.dylib", "libMacShim.dylib"))]
 files += [os.path.join(app, n) for n in sorted(os.listdir(app)) if n.endswith(".png") or n in ("angle.metal", "unlock.js", "windows-pack.json", "DroidDeck Mobile Data.shortcut")]
 files += [os.path.join(app, "..", n) for n in ("LICENSE", "NOTICE.md")]
 if standalone:
@@ -52,17 +52,34 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=int(os.enviro
         with open(os.environ["STEAM_PACKAGES"], "rb") as f:
             packages = f.read()
         add("steam-packages.json", packages, 0o644)
+        # What the App Store asks of each app: nothing is collected, and why it uses the functions that could tell one phone from another
+        reasons = {"FileTimestamp": ["C617.1", "3B52.1"], "SystemBootTime": ["35F9.1"], "DiskSpace": ["E174.1", "85F4.1"], "UserDefaults": ["CA92.1"]}
+        add("PrivacyInfo.xcprivacy", plistlib.dumps({
+            "NSPrivacyTracking": False, "NSPrivacyTrackingDomains": [], "NSPrivacyCollectedDataTypes": [],
+            "NSPrivacyAccessedAPITypes": [{"NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategory" + k, "NSPrivacyAccessedAPITypeReasons": v}
+                                          for k, v in reasons.items()]}), 0o644)
         if os.environ.get("WINDOWS_PACK"):
             with open(os.environ["WINDOWS_PACK"], "rb") as f:
                 add("windows-pack.json", f.read(), 0o644)
         add("steam-build.txt", json.loads(packages)["version"].encode(), 0o644)
-        with open(os.path.join(build, "pieces.dylib"), "rb") as f:
-            add("Frameworks/pieces.dylib", f.read(), 0o755)
+        def framework(path):  # the App Store takes a library only like this
+            name = os.path.basename(path).removesuffix(".dylib")
+            with open(path, "rb") as f:
+                add("Frameworks/%s.framework/%s" % (name, name), f.read(), 0o755)
+            add("Frameworks/%s.framework/Info.plist" % name, plistlib.dumps({
+                "CFBundleDevelopmentRegion": "en", "CFBundleExecutable": name, "CFBundleIdentifier": info["CFBundleIdentifier"] + "." + name.replace("_", "-"),
+                "CFBundleInfoDictionaryVersion": "6.0", "CFBundleName": name, "CFBundlePackageType": "FMWK", "CFBundleShortVersionString": version,
+                "CFBundleVersion": info["CFBundleVersion"], "CFBundleSupportedPlatforms": ["iPhoneOS"], "MinimumOSVersion": info["MinimumOSVersion"]}, fmt=plistlib.FMT_BINARY), 0o644)
+        for name in ("app", "libMacShim", "pieces"):
+            framework(os.path.join(build, name + ".dylib"))
         for folder, _, names in sorted(os.walk(standalone)):
             for name in sorted(names):
                 path = os.path.join(folder, name)
+                if name.endswith(".dylib"):
+                    framework(path)
+                    continue
                 with open(path, "rb") as f:
-                    add(os.path.relpath(path, standalone).replace(os.sep, "/"), f.read(), 0o755 if name.endswith(".dylib") else 0o644)
+                    add(os.path.relpath(path, standalone).replace(os.sep, "/"), f.read(), 0o644)
     else:
         with open(os.path.join(app, "..", "unlock", "Info.plist"), "rb") as f:
             helper = plistlib.load(f)

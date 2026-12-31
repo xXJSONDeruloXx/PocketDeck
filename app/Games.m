@@ -27,13 +27,14 @@ static void *lib;
 extern bool shell_signed(void), shell_standalone(void);
 #import "WindowsFolder.h"
 static NSString *windows_folder(void) { return shell_standalone() ? signed_windows() : shell_signed() ? personal_windows() : classic_windows(); }
+extern NSString *own_library(NSString *name);  // shell.m
 #import "SignedFiles.h"
 // The 64-bit files run without the unlock only if their code came signed with them, see fexwasm/wine/signed.py.
 static bool signed_64bit(void) { return !shell_signed() || shell_standalone() || [NSFileManager.defaultManager fileExistsAtPath:[windows_folder() stringByAppendingPathComponent:@"arm64ec-windows/code.dylib"]]; }
 static bool load(void) {
     if (lib) return true;
     if (shell_signed() && !shell_standalone() && !prepared_windows()) return false;
-    NSString *path = [shell_standalone() ? NSBundle.mainBundle.privateFrameworksPath : windows_folder() stringByAppendingPathComponent:@"libwindows.dylib"];
+    NSString *path = shell_standalone() ? own_library(@"libwindows") : [windows_folder() stringByAppendingPathComponent:@"libwindows.dylib"];
     CFTimeInterval began = CFAbsoluteTimeGetCurrent();
     if (!shell_signed()) shell_view(path.fileSystemRepresentation, NULL, NULL);
     lib = dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_LOCAL);
@@ -586,6 +587,9 @@ static void share_logs(void) {
     [telling.rootViewController presentViewController:a animated:YES completion:nil];
 }
 // Games are at 0x7000000000 and above (Windows.m). iOS gives an app addresses that high, and the memory for a game, only with this right.
+#ifdef PUBLIC_ONLY  // the app is signed with them
+static bool has_right(NSString *name) { return true; }
+#else
 static bool has_right(NSString *name) {
     CFTypeRef (*mine)(CFAllocatorRef) = dlsym(RTLD_DEFAULT, "SecTaskCreateFromSelf");
     CFTypeRef (*get)(CFTypeRef, CFStringRef, CFErrorRef *) = dlsym(RTLD_DEFAULT, "SecTaskCopyValueForEntitlement");
@@ -594,6 +598,7 @@ static bool has_right(NSString *name) {
     if (task) CFRelease(task);
     return !task || [value isEqual:@YES];
 }
+#endif
 // Also for App.m: without the right, a phone with less memory gives Steam's browser too few addresses to start
 bool app_has_memory_right(void) { return has_right(@"com.apple.developer.kernel.increased-memory-limit"); }
 static bool has_room(void) {

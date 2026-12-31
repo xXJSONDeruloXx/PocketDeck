@@ -72,12 +72,12 @@ static NSString *signed_files(NSString *proton) {
 }
 // The libraries with the code, where Wine looks for them (WINE_SIGNED_CODE), and what says where Wine's variables are
 static void link_signed_code(NSString *folder) {
-    static NSString *const where[][2] = {{@"aarch64-windows/code.dylib", @"arm64.dylib"}, {@"aarch64-windows/proton.dylib", @"proton.dylib"}, {@"arm64ec-windows/code.dylib", @"arm64ec.dylib"},
-                                         {@"prepared/lib/wine/vkd3d-proton/aarch64-windows/code.dylib", @"direct3d12.dylib"}};
+    static NSString *const where[][2] = {{@"aarch64-windows/code.dylib", @"arm64"}, {@"aarch64-windows/proton.dylib", @"proton"}, {@"arm64ec-windows/code.dylib", @"arm64ec"},
+                                         {@"prepared/lib/wine/vkd3d-proton/aarch64-windows/code.dylib", @"direct3d12"}};
     for (int i = 0; i < 4; i++) {
         NSString *at = [folder stringByAppendingPathComponent:where[i][0]];
         [NSFileManager.defaultManager createDirectoryAtPath:at.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
-        symlink([NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:where[i][1]].fileSystemRepresentation, at.fileSystemRepresentation);
+        symlink(own_library(where[i][1]).fileSystemRepresentation, at.fileSystemRepresentation);
     }
     symlink([NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"windows.state"].fileSystemRepresentation, [folder stringByAppendingPathComponent:@"windows.state"].fileSystemRepresentation);
 }

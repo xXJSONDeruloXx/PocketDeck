@@ -1,7 +1,12 @@
 // The app's own screens. Until all is set up they lead through it, one thing at a time: Steam from Valve, then what unlocks the app. On iOS 27 that is
 // the app's own helper (Unlock.m), for which the iPhone is paired with the app once and a VPN app leads back to the iPhone itself; StikDebug does it
 // otherwise. After that there is one screen, with the options and the button that unlocks the app and starts Steam.
+// With PUBLIC_ONLY (build.sh) this is the app that needs no unlock, and none of that is in it.
+#ifdef PUBLIC_ONLY
+#import <UIKit/UIKit.h>
+#else
 #import "Unlock.h"
+#endif
 
 typedef void (^Tell)(double part);
 extern bool shell_unlocked(void), valve_here(void), valve_download(Tell), windows_here(void), windows_download(Tell);
@@ -16,15 +21,23 @@ extern NSArray<NSDictionary *> *storage_list(void);  // Storage.m
 extern long long storage_free(void);
 extern NSString *shell_device(void);
 extern NSString *valve_local(NSString *, bool), *shell_signed_start(UIWindow *, NSString *, bool);
+#ifdef PUBLIC_ONLY
+#define shell_standalone() true
+#else
 extern bool shell_standalone(void);
+#endif
 static bool signed_client(void) { return [NSBundle.mainBundle pathForResource:@"steam-build" ofType:@"txt"] != nil; }
 
 #define SAVED NSUserDefaults.standardUserDefaults
+#ifndef PUBLIC_ONLY
 static NSString *const STIKDEBUG_PAGE = @"https://github.com/StikDebug/StikDebug", *const VPN_PAGE = @"https://apps.apple.com/app/clash-mi/id6744321968";
 static NSString *const VPN_PROFILE = @"clashmi://install-config?url=https%3A%2F%2Fgitlab.com%2Fdroiddeck%2FDroidDeck-iOS%2F-%2Fraw%2Fmain%2Fapp%2Floopback.yaml&name=DroidDeck.yaml";
 static NSString *const NOT_PAIRED = @"The iPhone does not know DroidDeck any more. Pair it again.";
+#endif
+#ifndef PUBLIC_ONLY
 static void open_page(NSString *url) { [UIApplication.sharedApplication openURL:[NSURL URLWithString:url] options:@{} completionHandler:nil]; }
 static bool can_open(NSString *url) { return [UIApplication.sharedApplication canOpenURL:[NSURL URLWithString:url]]; }
+#endif
 
 // The screen Steam is shown on
 @interface Screen : UIViewController
@@ -142,9 +155,11 @@ static UIButton *flat(UIButton *b, NSArray<UIAction *> *choices) {
 static NSString *bytes(long long n) { return [NSByteCountFormatter stringFromByteCount:n countStyle:NSByteCountFormatterCountStyleFile]; }
 
 typedef enum { STEAM, PAIR, VPN, STIKDEBUG, HOME, STORAGE } Page;
+#ifndef PUBLIC_ONLY
 // Switches mobile data off, opens this app again, and after 20 s puts mobile data back: tools/shortcut.py. Only the Shortcuts app may.
 static NSString *const SHORTCUT = @"DroidDeck Mobile Data";
 static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in Shortcuts at once. Without one the file goes there through the share sheet.
+#endif
 
 @interface Setup : UIViewController
 @property(nonatomic) UIScrollView *scroll;
@@ -175,6 +190,7 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
 - (BOOL)prefersStatusBarHidden { return YES; }
 - (BOOL)prefersHomeIndicatorAutoHidden { return self.starting; }
 
+#ifndef PUBLIC_ONLY
 // LiveContainer may not ask about StikDebug, so there it is taken to be installed, and opening it tells
 - (bool)stikdebug { return in_livecontainer() || can_open(@"stikdebug://"); }
 // Whether the app unlocks itself: what the player chose, or else what is set up already
@@ -188,20 +204,25 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
     self.problem = nil;
     [self refresh];
 }
+#endif
 - (Page)page {
     if (self.storage) return STORAGE;
     if (self.downloadingSigned) return STEAM;
     if (shell_standalone()) return valve_pinned_here() && windows_here() ? HOME : STEAM;
+#ifndef PUBLIC_ONLY
     if (!valve_here() || !windows_here()) return STEAM;
     if (![self own]) return [self stikdebug] ? HOME : STIKDEBUG;
     if (!unlock_paired()) return PAIR;
     return [SAVED boolForKey:@"setUp"] && (self.vpn == 1 || can_open(@"clashmi://")) ? HOME : VPN;
+#endif
 }
 
 - (instancetype)init {
     if ((self = [super init])) {
         self.vpn = -1;
+#ifndef PUBLIC_ONLY
         unlock_mobile_data();  // begins to watch the network
+#endif
         NSArray *args = NSProcessInfo.processInfo.arguments;
         self.prepare = [args containsObject:@"--prepare-steam"];
         self.signedStart = self.prepare || [args containsObject:@"--signed-steam"];
@@ -250,6 +271,7 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
     self.space = storage_free();
     [self wait];
     [self refresh];
+#ifndef PUBLIC_ONLY
     if (shell_standalone()) return;
     if (!signed_client() && valve_here() && !windows_here()) [self download];
     else if (self.starting && !shell_unlocked()) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2), dispatch_get_main_queue(), ^{  // when the network is known
@@ -258,7 +280,9 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
         [self stop:nil];
         if ([SAVED boolForKey:@"shortcut"] || !unlock_mobile_data()) [self begin];
     });
+#endif
 }
+#ifndef PUBLIC_ONLY
 // Steam starts as soon as something has unlocked the app, which on a development phone can be the computer.
 - (void)wait {
     __block int turn = 0;
@@ -293,21 +317,28 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
         [self refresh];
     });
 }
+#else
+- (void)wait {}
+#endif
 // Back from another app
 - (void)again {
     if (self.signedStart) return;
     ++self.checkGeneration;
     if (self.vpn == 1) self.vpn = -1;
     self.space = storage_free();
+#ifndef PUBLIC_ONLY
     [self added];
     if (self.connecting) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         if (self.connecting && UIApplication.sharedApplication.applicationState == UIApplicationStateActive) [self wayFailed:@"The VPN is still off. Connect it in Clash Mi, with the profile DroidDeck.yaml."];
     });
     [self look];
+#endif
     [self refresh];
+#ifndef PUBLIC_ONLY
     if (self.starting && !self.asking && !self.started) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{  // from StikDebug
         if (!self.started && !self.asking && self.starting) [self stop:@"StikDebug did not unlock the app. Check that its VPN is on."];
     });
+#endif
 }
 
 // Drawing
@@ -337,7 +368,11 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
 // The head of a page: how far the player is, a picture, what is to be done and why
 - (void)head:(int)number picture:(NSString *)picture title:(NSString *)title why:(NSString *)why {
     UIStackView *parts = stack(UILayoutConstraintAxisHorizontal, 6, @[]);
+#ifdef PUBLIC_ONLY
+    int count = 0;
+#else
     int count = [self own] ? 3 : 2;
+#endif
     for (int i = 0; i < count; i++) {
         UIView *part = [UIView new];
         part.backgroundColor = i <= number ? BLUE : [UIColor colorWithWhite:1 alpha:.12]; part.layer.cornerRadius = 2;
@@ -363,19 +398,26 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
     self.splash.hidden = !self.starting;
     self.scroll.hidden = self.bottom.hidden = self.starting;
     Page page = [self page];
+#ifdef PUBLIC_ONLY
+    NSString *now = [NSString stringWithFormat:@"%d %d %d %d %d %p %@ %@ %@ %@", page, self.busy, self.broken, self.copying, self.clearing, self.stored, bytes(self.space), self.problem, self.copied, own_games()];
+#else
     bool vpnApp = can_open(@"clashmi://"), profile = [SAVED boolForKey:@"vpnProfile"];
     // Drawn anew only when something is different, so that an open menu stays
     NSString *now = [NSString stringWithFormat:@"%d %d %d %d %d %d %d %d %d %d %d %d %p %@ %@ %@ %@", page, self.busy, vpnApp, profile, self.vpn, [self own], [self stikdebug], self.broken, self.copying, self.clearing,
                      unlock_mobile_data(), self.waiting + 2 * [SAVED boolForKey:@"shortcut"] + 4 * self.connecting + 8 * unlock_vpn(), self.stored, bytes(self.space), self.problem, self.copied, own_games()];
+#endif
     if ([now isEqual:self.drawn]) return;
     self.drawn = now;
     for (UIStackView *s in @[self.content, self.bottom]) for (UIView *v in s.arrangedSubviews) [v removeFromSuperview];
     if (page == STEAM) [self drawSteam];
+#ifndef PUBLIC_ONLY
     else if (page == PAIR) [self drawPair];
     else if (page == VPN) [self drawVPN:vpnApp profile:profile];
     else if (page == STIKDEBUG) [self drawStikDebug];
+#endif
     else if (page == STORAGE) { [self drawStorage]; return; }
     else [self drawHome];
+#ifndef PUBLIC_ONLY
     if (signed_client() && !shell_standalone() && !self.busy && !self.clearing) {
         bool ready = valve_pinned_here();
         [self.bottom addArrangedSubview:[self link:ready ? @"Start without JIT (highly experimental)" : @"Get Steam for use without JIT (highly experimental)" does:^{
@@ -385,6 +427,7 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
             [self start];
         }]];
     }
+#endif
     if (self.problem) {
         UIView *said = card(@[row(symbol(@"exclamationmark.triangle.fill", 18, AMBER), self.problem, nil, nil)]);
         if (page == HOME) [self.content insertArrangedSubview:said atIndex:1];
@@ -409,6 +452,7 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
     [self.bottom addArrangedSubview:[self button:update ? @"Try again" : @"Download Steam" does:^{ [self download]; }]];
     if (update || self.problem) [self.bottom addArrangedSubview:[self link:@"Free up space" does:^{ [self openStorage:true]; }]];
 }
+#ifndef PUBLIC_ONLY
 - (void)drawPair {
     [self head:1 picture:@"link" title:@"Pair with this iPhone" why:@"iOS lets Steam run only if DroidDeck may unlock itself. You do this once."];
     [self add:card(@[step(1, @"Open Settings with the button below", @"Allow the local network if iOS asks", false),
@@ -436,6 +480,7 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
     [self.bottom addArrangedSubview:[self button:@"Get StikDebug" does:^{ open_page(STIKDEBUG_PAGE); }]];
     if (unlock_possible()) [self.bottom addArrangedSubview:[self link:@"Set up without StikDebug" does:^{ [self useOwn:true]; }]];
 }
+#endif
 - (UIView *)title:(NSString *)title {
     UIStackView *s = stack(UILayoutConstraintAxisVertical, 0, @[text(title, 14, UIFontWeightSemibold, SOFT)]);
     s.layoutMarginsRelativeArrangement = YES; s.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(12, 16, 0, 16);
@@ -472,11 +517,14 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
     }
 }
 - (void)drawHome {
+#ifndef PUBLIC_ONLY
     bool own = [self own], off = own && self.vpn == 0, shortcut = [SAVED boolForKey:@"shortcut"], mobile = unlock_mobile_data();
+#endif
     NSString *version = NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"];
     [self add:stack(UILayoutConstraintAxisHorizontal, 14, @[logo(52), stack(UILayoutConstraintAxisVertical, 1, @[text(@"DroidDeck", 26, UIFontWeightBold, UIColor.whiteColor),
         text([@"Version " stringByAppendingString:version], 13, UIFontWeightRegular, SOFT)])]) space:20];
 
+#ifndef PUBLIC_ONLY
     UIView *state = !own ? row(symbol(@"lock.open", 20, BLUE), @"StikDebug unlocks the app", @"Its VPN has to be on", nil)
         : self.connecting ? row(symbol(@"circle.dotted", 20, BLUE), @"Turning on the VPN", @"Come back here when Clash Mi is connected", nil)
         : self.waiting ? row(symbol(@"circle.dotted", 20, BLUE), @"Starting Steam", @"Mobile data is off for a moment", nil)
@@ -487,10 +535,12 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
         : self.vpn == 1 ? row(symbol(@"checkmark.circle.fill", 20, GOOD), @"Ready", @"The VPN is on", nil)
         : row(symbol(@"circle.dotted", 20, SOFT), @"Looking for the VPN", nil, nil);
     if (!shell_standalone()) [self add:card(@[state]) space:12];
+#endif
 
     [self add:[self title:@"Start"] space:8];
     NSMutableArray *start = [NSMutableArray arrayWithObject:row(nil, @"Start Steam when the app opens", @"To undo it in Steam, hold the controller button at the top", toggle(@"startAtOnce"))];
     [start addObject:row(nil, @"Steam fills the screen", @"Wider than the usual 16:9, from the camera to the other end", toggle(@"fillScreen"))];
+#ifndef PUBLIC_ONLY
     if (unlock_possible() && !shell_standalone()) {
         UIAction *(^way)(NSString *, bool) = ^(NSString *name, bool yes) {
             UIAction *a = [UIAction actionWithTitle:name image:nil identifier:nil handler:^(UIAction *x) { [self useOwn:yes]; }];
@@ -499,6 +549,7 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
         };
         [start addObject:row(nil, @"Unlocked by", nil, menu(@[way(@"DroidDeck", true), way(@"StikDebug", false)]))];
     }
+#endif
     [self add:card(start) space:12];
 
     if (!self.broken) {
@@ -535,18 +586,26 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
     UIButton *share = [self link:@"Share" does:^{ [self shareLog]; }];
     UIButton *anew = [self link:@"Reset" does:^{}];
     for (UIButton *b in @[share, anew]) { UIButtonConfiguration *look = b.configuration; look.contentInsets = NSDirectionalEdgeInsetsZero; b.configuration = look; }
+#ifdef PUBLIC_ONLY
+    UIAction *all = [UIAction actionWithTitle:@"Download Steam again" image:nil identifier:nil handler:^(UIAction *a) { [self reset:true]; }];
+    all.attributes = UIMenuElementAttributesDestructive;
+    anew.menu = [UIMenu menuWithTitle:@"Your login, games and saves stay." children:@[all]];
+#else
     UIAction *unlocking = [UIAction actionWithTitle:@"Unlocking" image:nil identifier:nil handler:^(UIAction *a) { [self reset:false]; }];
     UIAction *all = [UIAction actionWithTitle:@"Unlocking, and download Steam again" image:nil identifier:nil handler:^(UIAction *a) { [self reset:true]; }];
     all.attributes = unlocking.attributes = UIMenuElementAttributesDestructive;
     if (shell_standalone()) all.title = @"Download Steam again";
     anew.menu = [UIMenu menuWithTitle:@"Your login, games and saves stay." children:shell_standalone() ? @[all] : @[unlocking, all]];
+#endif
     anew.showsMenuAsPrimaryAction = YES;
     [self add:card(@[row(nil, @"Log of the last start", @"Without your login name", share), row(nil, @"Set up again", nil, anew)]) space:12];
 
     if (self.broken) return;
     if (self.waiting) return;
     [self.bottom addArrangedSubview:[self button:@"Start Steam" does:^{ [self begin]; }]];
+#ifndef PUBLIC_ONLY
     if (own && self.problem && !shell_standalone()) [self.bottom addArrangedSubview:[self link:@"Add the profile again" does:^{ [self addProfile]; }]];
+#endif
 }
 
 // Doing
@@ -562,6 +621,7 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
 // The one button: unlocks at once where iOS lets it, and else has the shortcut make way first
 - (void)begin {
     if (shell_standalone()) { self.signedStart = true; [self start]; return; }
+#ifndef PUBLIC_ONLY
     [SAVED setBool:NO forKey:@"signedSteam"];
     self.problem = nil;
     self.offline = unlock_mobile_data();
@@ -584,6 +644,7 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 40 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         if (self.waiting && !self.connecting && attempt == self.attempt) [self wayFailed:@"Mobile data did not go off. Try again, or connect to Wi-Fi."];
     });
+#endif
 }
 - (void)wayFailed:(NSString *)problem {
     if (self.started || self.starting) return;
@@ -596,7 +657,9 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
 }
 - (void)reset:(bool)steam {
     ++self.checkGeneration;
+#ifndef PUBLIC_ONLY
     unlock_forget();
+#endif
     for (NSString *key in @[@"setUp", @"vpnProfile", @"unlockItself", @"startAtOnce", @"signedSteam", @"fillScreen", @"shortcut"]) [SAVED removeObjectForKey:key];
     if (steam) valve_forget();
     self.vpn = -1;
@@ -604,6 +667,7 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
     self.problem = nil;
     [self refresh];
 }
+#ifndef PUBLIC_ONLY
 - (void)addShortcut {
     self.adding = true;
     self.left = false;
@@ -639,6 +703,7 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
         [self refresh];
     });
 }
+#endif
 - (void)openStorage:(bool)open {
     self.storage = open;
     self.scroll.contentOffset = CGPointZero;
@@ -667,6 +732,7 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
         dispatch_async(dispatch_get_main_queue(), ^{ self.clearing = false; [self measure]; });
     });
 }
+#ifndef PUBLIC_ONLY
 // The app's own helper
 - (void)askHelper {
     if (self.asking) return;
@@ -714,6 +780,7 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
     self.notice.hidden = NO;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 12 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ self.notice.hidden = YES; self.notice = nil; });
 }
+#endif
 - (void)download {
     if (self.busy) return;
     if (shell_standalone()) self.downloadingSigned = true;
@@ -740,6 +807,7 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
         });
     });
 }
+#ifndef PUBLIC_ONLY
 // StikDebug gets the script with the request, so nothing has to be set up in it. It comes back to this app by itself.
 - (void)ask {
     if ([self own]) { [self askHelper]; return; }
@@ -752,6 +820,7 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
         if (!opened) [self stop:@"StikDebug did not open."];
     }];
 }
+#endif
 - (void)start {
     if (self.started || self.busy || self.clearing) return;
     if (!self.starting) [self go:true];
@@ -759,7 +828,11 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
     [self.watch invalidate];
     NSString *steam = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"home/Steam"];
     dispatch_async(dispatch_get_main_queue(), ^{  // after this screen has been drawn
+#ifdef PUBLIC_ONLY
+        NSString *valve = valve_local(steam, self.prepare);
+#else
         NSString *valve = self.signedStart ? valve_local(steam, self.prepare) : valve_use(steam);
+#endif
         if (valve) [self startSteam:valve in:self.view.window tries:20];
         else [self failed:self.signedStart ? @"This build needs its matching Steam files. Prepare Steam again and sign a new build." : @"Steam's files could not be put in place. There may be too little space." in:self.view.window];
     });
@@ -773,7 +846,11 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
     UIViewController *plain = [Screen new];
     plain.view.backgroundColor = BACK;
     w.rootViewController = plain;
+#ifdef PUBLIC_ONLY
+    NSString *problem = shell_signed_start(w, valve, self.prepare);
+#else
     NSString *problem = self.signedStart ? shell_signed_start(w, valve, self.prepare) : shell_start(w, valve);
+#endif
     if (problem) shell_note("start failed: %s", problem.UTF8String);
     if (problem) [self failed:problem in:w];
 }
@@ -782,7 +859,9 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
     NSString *detail = [NSString stringWithFormat:@"%s", shell_last_note()];
     shell_note("%s", problem.UTF8String);
     w.rootViewController = self;
+#ifndef PUBLIC_ONLY
     if (!self.signedStart) shell_leave_debugger();
+#endif
     self.signedStart = false;
     self.prepare = false;
     self.started = false;

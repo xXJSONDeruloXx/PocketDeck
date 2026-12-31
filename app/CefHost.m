@@ -28,7 +28,7 @@ static CefScreen *screen;
 static NSString *steam_dir;
 static bool on_chip;  // the graphics chip paints the pages; Documents/cefsoft.txt leaves it to the processor
 void metal_fix(NSString *angle_shaders);
-extern NSString *own_folder(void), *valve_folder;
+extern NSString *own_folder(void), *own_library(NSString *name), *valve_folder;
 extern int (*valve_program(const char *name))(int, char **);
 extern void *valve_symbol(const char *library, const char *name);
 extern const char *valve_ready(const char *name);
@@ -662,7 +662,7 @@ bool cef_host_load(void) {
     NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0], *app = helper_app = lay_out();
     on_chip = access([documents stringByAppendingPathComponent:@"cefsoft.txt"].fileSystemRepresentation, F_OK) != 0;
     if (on_chip) metal_fix([own_folder() stringByAppendingPathComponent:@"angle.metal"]);
-    void *shim = dlopen([own_folder() stringByAppendingPathComponent:@"libMacShim.dylib"].fileSystemRepresentation, RTLD_NOW);
+    void *shim = dlopen(own_library(@"libMacShim").fileSystemRepresentation, RTLD_NOW);
     own_games_wanted = dlsym(RTLD_MAIN_ONLY, "own_games_wanted");
     own_games_done = dlsym(RTLD_MAIN_ONLY, "own_games_done");
     *(const char **)dlsym(shim, "helper_path") = strdup([app stringByAppendingPathComponent:@"Contents/MacOS/Steam Helper"].fileSystemRepresentation);
@@ -829,7 +829,7 @@ void cef_host_fit(void) {
     if (!CGPointEqualToPoint(screen.center, center)) screen.center = center;
 }
 void cef_host_start(void) {
-    void *shim = dlopen([own_folder() stringByAppendingPathComponent:@"libMacShim.dylib"].fileSystemRepresentation, RTLD_NOW);
+    void *shim = dlopen(own_library(@"libMacShim").fileSystemRepresentation, RTLD_NOW);
     *(void (**)(char *const *))dlsym(shim, "helper_start") = start_helper;
     *(int *)dlsym(shim, "screen_wide") = page_wide; *(int *)dlsym(shim, "screen_tall") = page_tall;
 }

@@ -7,7 +7,9 @@
 #include <os/lock.h>
 
 extern void probe_log(const char *fmt, ...);
+#ifndef PUBLIC_ONLY  // Apple does not publish it
 extern void (*malloc_logger)(uint32_t type, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t result, uint32_t skip);
+#endif
 enum { SLOTS = 1 << 17, DEPTH = 22 };
 typedef struct { uintptr_t at; uint32_t size; uint32_t when; void *by[DEPTH]; } Kept;
 static Kept *kept;
@@ -160,5 +162,9 @@ void leaks_start(void) {
     dispatch_source_set_timer(t, DISPATCH_TIME_NOW, NSEC_PER_SEC, 0);
     dispatch_source_set_event_handler(t, ^{ now_s++; if (ended && now_s == ended + 8) tell(began, ended + 1); });
     dispatch_resume(t);
+#ifndef PUBLIC_ONLY  // Apple does not publish it
     malloc_logger = heard;
+#else
+    (void)heard;
+#endif
 }

@@ -188,7 +188,12 @@ EX int Zem_trywait(sem_t *s) {
 // The one service that launchd would find for Steam runs in this app (ipcserver).
 static mach_port_t ipctool;
 static bool is_ipctool(const char *name) { return !strcmp(name, "com.valvesoftware.steam.ipctool"); }
+#ifdef PUBLIC_ONLY  // no other service is there for an app
+#define bootstrap_check_in(from, name, to) 1100
+#define bootstrap_look_up(from, name, to) 1102
+#else
 extern kern_return_t bootstrap_check_in(mach_port_t, const char *, mach_port_t *), bootstrap_look_up(mach_port_t, const char *, mach_port_t *);
+#endif
 EX kern_return_t Zootstrap_check_in(mach_port_t from, const char *name, mach_port_t *to) {
     if (!is_ipctool(name)) return bootstrap_check_in(from, name, to);
     kern_return_t r = mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, to);
@@ -270,11 +275,11 @@ EX int Zup2(int from, int to) { return in_child() ? to : dup2(from, to); }
 // Steam loads its libraries by several paths; all of them are this app's own copy.
 EX void *Zlopen(const char *path, int mode) {
     static void *(*original)(const char *, int);
-    static char folder[PATH_MAX];
+    static char folder[PATH_MAX], shim[PATH_MAX];  // this library
     if (!original) {
         Dl_info i;
         original = (void *(*)(const char *, int))dlsym(RTLD_DEFAULT, "dlopen");
-        if (dladdr((void *)Zlopen, &i)) strlcpy(folder, i.dli_fname, sizeof folder);
+        if (dladdr((void *)Zlopen, &i)) { strlcpy(folder, i.dli_fname, sizeof folder); strlcpy(shim, i.dli_fname, sizeof shim); }
         char *end = strrchr(folder, '/');
         if (end) *end = 0;
     }
@@ -284,7 +289,8 @@ EX void *Zlopen(const char *path, int mode) {
     // SdlShim.m answers for SDL.
     const char *(*valve_ready)(const char *) = (const char *(*)(const char *))dlsym(RTLD_DEFAULT, "valve_ready"), *ready = valve_ready ? valve_ready(base) : NULL;
     if (ready) strlcpy(own, ready, sizeof own);
-    else snprintf(own, sizeof own, "%s/%s", folder, !strncmp(base, "libSDL3.", 8) || !strcmp(base, "libsteaminput.dylib") ? "libMacShim.dylib" : base);
+    else if (!strncmp(base, "libSDL3.", 8) || !strcmp(base, "libsteaminput.dylib")) strlcpy(own, shim, sizeof own);
+    else snprintf(own, sizeof own, "%s/%s", folder, base);
     void *h = original(access(own, F_OK) ? path : own, mode);
     if (probe_log) probe_log("dlopen %s%s%s", path, h ? "" : ": ", h ? "" : dlerror());
     return h;
