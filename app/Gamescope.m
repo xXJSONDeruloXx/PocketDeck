@@ -132,8 +132,15 @@ static void blur_game(UIView *v, double part) {
     }
     amount.fractionComplete = MIN(part, 1);
 }
+// Night mode: the game's picture and Steam's page each multiply their own colours.
+extern void web_host_night(NSArray *colour);
 static void look(void) {
     NSDictionary *blur = [wants[@"blur"] isKindOfClass:NSDictionary.class] && game && composition ? wants[@"blur"] : nil;
+    static NSArray *was;
+    NSArray *night = [wants[@"night"] isKindOfClass:NSArray.class] && [wants[@"night"] count] == 3 ? wants[@"night"] : nil;
+    void (*dim)(float, float, float) = windows_function("gamescope_night");
+    if (dim) dim(night ? [night[0] floatValue] : 1, night ? [night[1] floatValue] : 1, night ? [night[2] floatValue] : 1);
+    if (was != night && ![was isEqual:night]) web_host_night(was = night);
     for (UIWindow *w in UIApplication.sharedApplication.windows) if (w.windowLevel == UIWindowLevelNormal + 1) blur_game(w.rootViewController.view, [blur[@"radius"] doubleValue] / 60);
 }
 #else

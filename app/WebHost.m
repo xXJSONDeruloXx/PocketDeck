@@ -350,6 +350,8 @@ void web_host_type(int code, const char *name, const char *text) {
 }
 // Main thread: whether a game shows through where Steam paints nothing
 void web_host_over(bool on) { call(@"__over", @[@(on)]); }
+// Main thread: what night mode leaves of red, green and blue, or nothing
+void web_host_night(NSArray *colour) { call(@"__night", @[colour ?: NSNull.null]); }
 // Any thread: runs a script in Steam's own page
 void web_host_run(const char *script) {
     call(@"__run", @[@(script)]);

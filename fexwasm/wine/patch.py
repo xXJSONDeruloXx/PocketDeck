@@ -374,6 +374,10 @@ change("build/ntdll-unix/signal_arm64_ios.c", [
      "                if (!thread_get_state( thread, ARM_EXCEPTION_STATE64, (thread_state_t)&why, &size ) &&\n"
      "                    why.__esr >> 26 == 0x24 && (why.__esr & 0x40) && fexwasm_serve( (void *)fault_addr )) handled = 1;\n"
      "            }\n"),
+    # Nothing here asks a debugger for anything
+    ("        if (!mapped) {\n            ERR(\"page0: trying debugger", "        if (0) {\n            ERR(\"page0: trying debugger"),
+    ("        dprintf(2, \"[brk-f00d] skipped stray StikDebug BRK at pc=%p (si_code=%d)\\n\",\n                (void *)PC_sig( context ), siginfo->si_code);\n", ""),
+    ("                        : binsn == 0xd43e01a0 ? \"StikDebug-protocol(0xf00d)\" : \"other\");\n", "                        : \"other\");\n"),
     # A name in the log that Apple does not publish
     ('    if (strstr(sym, "__ulock_wait"))        return "ulock_wait(futex)";\n', '    if (strstr(sym, "ulock_wait"))          return "ulock_wait(futex)";\n'),
 ])

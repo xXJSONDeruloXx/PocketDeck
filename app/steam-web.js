@@ -407,7 +407,21 @@
     }
     tell('keyup', code);
   };
-  window.__over = (on) => { document.body.style.background = on ? 'transparent' : '#000'; };  // over a game
+  let night = null, over = false, shade;
+  // Night mode. Over a game the page is partly clear, and a multiplying layer would cover the game: there the page is dimmed and tinted about as much.
+  const dim = () => {
+    const [r, g, b] = night ?? [1, 1, 1], on = !!night;
+    if (!shade) {
+      shade = document.createElement('div');
+      shade.style.cssText = 'position:fixed;inset:0;pointer-events:none;mix-blend-mode:multiply;z-index:2147483647';
+    }
+    shade.style.background = `rgb(${[r, g, b].map((v) => Math.round(v * 255)).join(' ')})`;
+    if (on && !over) document.body.append(shade); else shade.remove();
+    document.body.style.height = '100vh';  // with a filter, the frames measure themselves by the body
+    document.body.style.filter = on && over ? `sepia(${Math.min(1, Math.max(r, g, b) - Math.min(r, g, b)).toFixed(3)}) brightness(${((r + g + b) / 3).toFixed(3)})` : '';
+  };
+  window.__night = (colour) => { night = colour; dim(); };
+  window.__over = (on) => { document.body.style.background = on ? 'transparent' : '#000'; over = on; dim(); };  // over a game
   // For development: a script's answer as text
   window.__try = async (code) => { const w = own?.frame.contentWindow, r = await w.eval(code); return typeof r === 'string' ? r : JSON.stringify(r) ?? 'undefined'; };
   window.__status = () => JSON.stringify({

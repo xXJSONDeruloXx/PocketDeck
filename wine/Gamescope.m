@@ -45,6 +45,9 @@ int gamescope_frames(double *times, int max) {
 
 // How bright the game wants the screen (SetDeviceGammaRamp), which win32u keeps
 extern int get_float_gamma_ramp(float *ramp, int *serial);
+// What night mode leaves of each colour, where the app does not ask iOS's compositor for it
+static _Atomic float night[3] = {1, 1, 1};
+void gamescope_night(float r, float g, float b) { night[0] = r; night[1] = g; night[2] = b; }
 
 static NSString *const SHADERS = @R"metal(
 #include <metal_stdlib>
@@ -143,6 +146,7 @@ static id<MTLTexture> filter_source(id<MTLTexture> texture) {
     id<MTLRenderPipelineState> _sgsr, _rcas, _ramped;
     uint16_t _ramp[256][4];
     int _serial;
+    float _night[3];
     MTLPixelFormat _made, _failed;
     __weak id<MTLDevice> _madeOn, _failedOn;
     CFTimeInterval _retryAt;
@@ -196,12 +200,18 @@ static id<MTLTexture> filter_source(id<MTLTexture> texture) {
 }
 - (bool)wants_ramp {
     float ramp[256][4];
-    int serial;
-    if (!get_float_gamma_ramp(ramp[0], &serial)) return false;
-    if (serial == _serial) return _bright;
+    int serial = 0;
+    float dim[3] = {night[0], night[1], night[2]};
+    if (!get_float_gamma_ramp(ramp[0], &serial)) {
+        if (dim[0] == 1 && dim[1] == 1 && dim[2] == 1) { _serial = 0; _night[0] = -1; return _bright = false; }
+        serial = -1;
+        for (int i = 0; i < 256; i++) for (int c = 0; c < 3; c++) ramp[i][c] = i / 255.f;
+    }
+    if (serial == _serial && !memcmp(dim, _night, sizeof dim)) return _bright;
+    memcpy(_night, dim, sizeof dim);
     bool other = false;
     for (int i = 0; i < 256; i++) for (int c = 0; c < 3; c++) {
-        _ramp[i][c] = (uint16_t)lroundf(ramp[i][c] * 65535);
+        _ramp[i][c] = (uint16_t)lroundf(ramp[i][c] * dim[c] * 65535);
         other |= abs(_ramp[i][c] - i * 257) > 257;
     }
     _serial = serial;
