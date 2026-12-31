@@ -2467,3 +2467,122 @@ swap("dxmt/src/d3d9/d3d9_device.cpp", [
 
   // Com<,false> assignment drops the previously-bound"""),
 ])
+
+# Direct3D 9 refuses a Reset while the game holds something of its default pool. What is only bound does not count, but the shim's own references to it did
+# (Unity's depth buffer: "Couldn't switch to requested monitor resolution").
+swap("dxmt/src/d3d9shim/d3d9shim_object.h", [("void  d3d9shim_device_invalidate_children(struct d3d9shim_device *dev);", "void  d3d9shim_device_invalidate_children(struct d3d9shim_device *dev);\nvoid  d3d9shim_device_unbind(struct d3d9shim_device *dev);")])
+swap("dxmt/src/d3d9shim/d3d9shim_object.c", [("""struct d3d9shim_device_extra *
+d3d9shim_extra(struct d3d9shim_device *dev)
+{
+""", """void
+d3d9shim_device_unbind(struct d3d9shim_device *dev)
+{
+    unsigned int i;
+
+    d3d9shim_device_invalidate_children(dev);
+    table_lock();
+    for (i = 0; i < D3D9SHIM_MAX_TEXTURE_SLOTS; i++)
+        drop_child(&dev->textures[i]);
+    for (i = 0; i < D3D9_MAX_VERTEX_STREAMS; i++)
+        drop_child(&dev->stream_buffers[i]);
+    drop_child(&dev->index_buffer);
+    drop_child(&dev->vertex_declaration);
+    drop_child(&dev->vertex_shader);
+    drop_child(&dev->pixel_shader);
+    table_unlock();
+}
+
+struct d3d9shim_device_extra *
+d3d9shim_extra(struct d3d9shim_device *dev)
+{
+""")])
+swap("dxmt/src/d3d9shim/d3d9shim_custom.c", [("""        return D3DERR_INVALIDCALL;
+
+    d3d9shim_lock(dev);
+    hr = d3d9shim_flush(dev);
+    if (FAILED(hr)) {
+        d3d9shim_unlock(dev);
+        return hr;
+    }
+
+    device_window = parameters->hDeviceWindow;
+    if (!device_window && extra)
+""", """        return D3DERR_INVALIDCALL;
+
+    d3d9shim_lock(dev);
+    if (!is_ex && !(extra && extra->is_ex))  /* those keep their state */
+        d3d9shim_device_unbind(dev);
+    hr = d3d9shim_flush(dev);
+    if (FAILED(hr)) {
+        d3d9shim_unlock(dev);
+        return hr;
+    }
+
+    device_window = parameters->hDeviceWindow;
+    if (!device_window && extra)
+""")])
+# The next program has its memory at the same addresses, which the native Direct3D 9 took for the last one's: Session.m. The objects are not taken down, as the
+# threads that they would wait for have ended.
+swap("dxmt/src/d3d9/unix/d3d9_native_glue.cpp", [("""/* Called from ios_wow_reclaim_dead_windows() with the dead window's base B,
+""", """extern "C" void dxmt_forget_shader_caches(void);
+extern "C" void
+d3d9_native_forget(void) {
+  dxmt_forget_shader_caches();
+  {
+    HandleTable &table = handles();
+    std::lock_guard<std::mutex> guard(table.mutex);
+    table.entries.clear();
+    table.free_indices.clear();
+    table.by_object.clear();
+  }
+  Arena &a = arena();
+  std::vector<unsigned long> bases;
+  {
+    std::lock_guard<std::mutex> guard(a.mutex);
+    for (const auto &chunk : a.chunks)
+      if (chunk.window_base)
+        bases.push_back(chunk.window_base);
+    a.chunks.clear();
+    a.live.clear();
+    a.in_use = 0;
+    a.root = 0;
+    a.root_peb = nullptr;
+  }
+  for (unsigned long base : bases) {
+    forget_window_states_of(base);
+    dxmt::wsi::madeira_forget_windows_of(base);
+  }
+}
+
+/* Called from ios_wow_reclaim_dead_windows() with the dead window's base B,
+""")])
+# The native half's shader caches are the last game's, in its file, and what they hold for Metal goes when that ends.
+swap("dxmt/src/dxmt/dxmt_shader_cache.cpp", [
+    ("""ShaderCache &
+ShaderCache::getInstance(WMTMetalVersion version) {
+""", """#ifdef DXMT_IOS
+static dxmt::mutex caches_mutex;
+static std::unique_ptr<ShaderCache> cache_310, cache_320;
+extern "C" void
+dxmt_forget_shader_caches(void) {
+  std::lock_guard<dxmt::mutex> lock(caches_mutex);
+  cache_310.reset();
+  cache_320.reset();
+}
+#endif
+
+ShaderCache &
+ShaderCache::getInstance(WMTMetalVersion version) {
+"""),
+    ("""  static dxmt::mutex mutex;
+  static std::unique_ptr<ShaderCache> cache_310;
+  static std::unique_ptr<ShaderCache> cache_320;
+""", """#ifndef DXMT_IOS
+  static dxmt::mutex mutex;
+  static std::unique_ptr<ShaderCache> cache_310;
+  static std::unique_ptr<ShaderCache> cache_320;
+#else
+  dxmt::mutex &mutex = caches_mutex;
+#endif
+"""),
+])

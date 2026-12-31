@@ -525,6 +525,51 @@ static bool threads_left(bool helpers_too, int patience) {  // some helpers star
     }
 }
 
+// The threads that DXMT has inside this library (Direct3D 9) wait in the system's C++ library and end with their device, which a program that is closed never
+// gives back. So these two of its functions are ours. A thread without a TEB is not one of the program's.
+extern void *NtCurrentTeb(void);
+static bool cpp_thread(void) {
+    if (!started || !pthread_getspecific(living)) return false;
+    if (!NtCurrentTeb()) session_helper();
+    return true;
+}
+static void *cpp_function(const char *name) {
+    static void *library;
+    if (!library) library = dlopen("/usr/lib/libc++.1.dylib", RTLD_LAZY);
+    return dlsym(library, name);
+}
+OURS void cpp_wait(pthread_cond_t *cond, pthread_mutex_t **held) __asm__("__ZNSt3__118condition_variable4waitERNS_11unique_lockINS_5mutexEEE");
+void cpp_wait(pthread_cond_t *cond, pthread_mutex_t **held) {
+    if (cpp_thread()) session_wait(cond, *held); else pthread_cond_wait(cond, *held);
+}
+static const volatile void *values[WAITS];
+OURS void cpp_wait_value(const volatile void *at, long long was) __asm__("__ZNSt3__120__libcpp_atomic_waitEPVKvx");
+void cpp_wait_value(const volatile void *at, long long was) {
+    static void (*real)(const volatile void *, long long);
+    if (!real) real = cpp_function("_ZNSt3__120__libcpp_atomic_waitEPVKvx");
+    if (!cpp_thread()) { real(at, was); return; }
+    int i = 0;
+    pthread_mutex_lock(&lock);
+    while (i < WAITS && values[i]) i++;
+    if (i < WAITS && !over) values[i] = at;
+    bool leave = over;
+    pthread_mutex_unlock(&lock);
+    if (!leave) {
+        real(at, was);
+        pthread_mutex_lock(&lock);
+        if (i < WAITS) values[i] = NULL;
+        leave = over;
+        pthread_mutex_unlock(&lock);
+    }
+    if (leave) pthread_exit(NULL);
+}
+static void wake_values(void) {
+    void (*all)(const volatile void *) = cpp_function("_ZNSt3__123__cxx_atomic_notify_allEPVKv");
+    pthread_mutex_lock(&lock);  // one that is woken takes its place out before the memory can go
+    for (int i = 0; i < WAITS; i++) if (values[i]) all(values[i]);
+    pthread_mutex_unlock(&lock);
+}
+
 // Thread keys: a process has only 512.
 enum { KEYS = 512 };
 static volatile bool key[KEYS];
@@ -665,6 +710,7 @@ void session_abort_start(void) {
     drop_heap();
 }
 extern void thread_where(const char *what, unsigned id, mach_port_t port);  // Killed.m
+__attribute__((weak)) void d3d9_native_forget(void) {}  // changes.py
 static void name_threads(const char *what) {
     pthread_mutex_lock(&lock);
     for (int i = 0; i < THREADS; i++) {
@@ -672,7 +718,7 @@ static void name_threads(const char *what) {
         if (!threads[i]) continue;
         pthread_getname_np(threads[i], name, sizeof name);
         note("windows: thread %x (%s) %s", pthread_mach_thread_np(threads[i]), name, what);
-        if (!*name) thread_where(what, pthread_mach_thread_np(threads[i]), pthread_mach_thread_np(threads[i]));
+        thread_where(what, pthread_mach_thread_np(threads[i]), pthread_mach_thread_np(threads[i]));
     }
     pthread_mutex_unlock(&lock);
 }
@@ -695,6 +741,7 @@ void session_end(void (*signals)(void)) {
     pthread_cond_broadcast(&wake);
     pthread_mutex_unlock(&lock);
     wake_waits();
+    wake_values();
     task_set_exception_ports(mach_task_self(), EXC_MASK_BAD_ACCESS | EXC_MASK_BAD_INSTRUCTION | EXC_MASK_BREAKPOINT, MACH_PORT_NULL, EXCEPTION_DEFAULT, THREAD_STATE_NONE);
     ios_end_exception_port();
     left = threads_left(true, 5000);
@@ -702,6 +749,7 @@ void session_end(void (*signals)(void)) {
     put_back_standard();
     if (left) { unclean = true; name_threads("did not end"); return; }
     ios_pool_end_session();
+    d3d9_native_forget();
     bool (*pages)(void) = dlsym(RTLD_SELF, "fexwasm_stop");  // fexwasm/wine/host.mm
     // A timed-out main queue block can still close channels and unmap memory.
     if (pages && !pages()) { unclean = true; return; }
