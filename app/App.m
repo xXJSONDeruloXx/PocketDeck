@@ -378,6 +378,11 @@ static bool addresses_enough(void) {
 }
 static void run(void) {
     loading = mach_thread_self();
+    if (shell_standalone()) {  // the pages in WebKit, and games from pieces too
+        setenv("STEAM_WEB", "1", 1);
+        setenv("FEXPIECES", "1", 1);
+        setenv("MADEIRA_D3D9", "native", 0);
+    }
     if (shell_development() && game_test()) return;
     if (!in_pieces() && !addresses_enough()) {
         bool right = app_has_memory_right();
@@ -400,11 +405,6 @@ static void run(void) {
     if (shell_development() && valve_test()) return;
     if (shell_signed()) valve_bundled();
     else if (!valve_open(valve_folder, [own_folder() stringByAppendingPathComponent:@"links"])) { not_loaded(@"Steam's files are missing."); return; }
-    if (shell_standalone()) {  // the pages in WebKit, and games from pieces too
-        setenv("STEAM_WEB", "1", 1);
-        setenv("FEXPIECES", "1", 1);
-        setenv("MADEIRA_D3D9", "native", 0);
-    }
     NSString *words = pieces_wanted() ? [NSString stringWithContentsOfFile:[documents stringByAppendingPathComponent:@"pieces-steam.txt"] encoding:NSUTF8StringEncoding error:nil] : nil;
     if (in_pieces() && !valve_pieces(valve_folder, words)) { not_loaded(@"Steam's files did not load."); return; }
     const char *libs[] = {"crashhandler", "libtier0_s", "libvstdlib_s", "libaudio", "filesystem_stdio", "steamclient", "libvideo", "vgui2_s", "chromehtml", "steamui"};
