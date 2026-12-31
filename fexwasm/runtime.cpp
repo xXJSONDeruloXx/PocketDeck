@@ -53,8 +53,9 @@ uint32_t Native::fresh(uint8_t *out, uint32_t room, bool &more) {
     }
     lastTouched = all.work.touched;
     while (!pending.empty()) {
-        if (length + kMaxChunk > room) { more = true; break; }
         const uint32_t unit = pending.back();
+        // Only a live mapping needs room in the next batch.
+        if (length + kMaxChunk > room && state[unit] == Fresh) { more = true; break; }
         pending.pop_back();
         if (state[unit] != Fresh) continue;
         if (uint32_t s = all.slotOf[unit]) all.release(s - 1);
