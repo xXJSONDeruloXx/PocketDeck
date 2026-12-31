@@ -17,7 +17,7 @@
 #define LIBRARY(p) \
     extern "C" { extern const uint8_t p##first[], p##end[]; extern const uint32_t p##table[]; \
     extern const uint8_t p##kinds[], p##kindsend[]; void p##other(); void p##resume(); void p##enter(uint64_t, uint64_t, void *); }
-#ifdef PIECES_APP
+#ifdef __APPLE__
 #include <mach/mach.h>
 #endif
 #ifdef PIECES_MAC
@@ -263,7 +263,8 @@ static void set(Cell *c, const void *piece, uint64_t number) {
     __atomic_store_n(&c->number, number, __ATOMIC_RELAXED);
     __atomic_store_n(&c->piece, piece, __ATOMIC_RELEASE);
 }
-void changed(const void *at, size_t size) {
+constexpr uint64_t kLater = 0x6c61746572216c21; // the number of a cell that later() made
+static void look(const void *at, size_t size, bool rest) { // rest: only the cells that have not been looked at
     const uint64_t begin = uint64_t(at) & ~3ull, stop = uint64_t(at) + size;
 #ifdef __linux__
     if (const char *to = getenv("PIECES_DUMP")) { // for gen.py
@@ -295,11 +296,44 @@ void changed(const void *at, size_t size) {
             }
             joined += best != found[i];
             if (pc < begin && !best) continue; // may not be code yet
+            if (rest && __atomic_load_n(&cellOf(pc)->number, __ATOMIC_RELAXED) != kLater) continue;
             set(cellOf(pc), best ? first + (best->offset & ~kPlain) : other, number);
         }
         wordsSeen += n;
         wordsJoined += joined;
     }
+}
+
+void changed(const void *at, size_t size) { look(at, size, false); }
+void later(const void *at, size_t size) {
+#ifdef __APPLE__
+    // A page of code has a page of cells, and all of those are one until they are written.
+    constexpr uint64_t kBlock = 1 << 20;
+    static vm_address_t block;
+    static std::mutex m;
+    const uint64_t begin = uint64_t(cellOf(uint64_t(at) & ~(kPage - 1))), stop = uint64_t(cellOf((uint64_t(at) + size + kPage - 1) & ~(kPage - 1)));
+    bool good = vm_page_size <= kPage * 4;
+    {
+        std::lock_guard g(m);
+        if (good && !block && (good = !vm_allocate(mach_task_self(), &block, kBlock, VM_FLAGS_ANYWHERE)))
+            for (uint64_t i = 0; i < kBlock; i += sizeof(Cell)) *reinterpret_cast<Cell *>(block + i) = {other, kLater};
+    }
+    for (uint64_t to = begin; good && to < stop; to += kBlock) {
+        vm_address_t there = to;
+        vm_prot_t now, most;
+        good = !vm_remap(mach_task_self(), &there, std::min(kBlock, stop - to), 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, mach_task_self(), block, true, &now, &most, VM_INHERIT_COPY);
+    }
+    if (good) return;
+#endif
+    changed(at, size);
+}
+static bool looked(const Cell *c) { // whether the cell was one of later()'s, or another thread has given it a piece since
+    static std::mutex m;
+    std::lock_guard g(m);
+    if (__atomic_load_n(&c->piece, __ATOMIC_ACQUIRE) != other) return true;
+    if (__atomic_load_n(&c->number, __ATOMIC_ACQUIRE) != kLater) return false;
+    look(reinterpret_cast<void *>(codeOf(c) & ~(kPage - 1)), kPage, true);
+    return true;
 }
 
 void enter(uint64_t code, uint64_t x0, uint64_t x1) { in(x0, x1, cellOf(code)); }
@@ -512,6 +546,7 @@ Counts counts() { return {wordsSeen, chainsMade, wordsJoined}; }
 }
 
 void pieces_other(void *cell) {
+    if (pieces::looked(static_cast<pieces::Cell *>(cell))) return;
     const uint32_t w = *reinterpret_cast<uint32_t *>(pieces::codeOf(cell));
     const bool good = pieces::chain(static_cast<pieces::Cell *>(cell));
     if (pieces::say && !pieces::dump) pieces::missing(w);

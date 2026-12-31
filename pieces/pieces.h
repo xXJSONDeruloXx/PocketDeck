@@ -12,6 +12,7 @@ extern void (*lost)(uint64_t code, const uint64_t *x); // gets where a program w
 void *allocate(size_t size);                 // memory for code, zeroed; nullptr when there is none left
 void release(void *at, size_t size);
 void changed(const void *at, size_t size);   // code there is new
+void later(const void *at, size_t size);     // the same for much code of which little runs: each page is looked at when it first does
 const uint64_t *range();                     // where the pieces begin and end
 bool contains(uint64_t at);                  // whether it is FEX's code
 void enter(uint64_t code, uint64_t x0, uint64_t x1);

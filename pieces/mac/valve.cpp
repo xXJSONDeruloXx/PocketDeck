@@ -156,8 +156,7 @@ static Image *map(const char *path) {
     const int fd = open(path, O_RDONLY);
     struct stat st;
     if (fd < 0 || fstat(fd, &st)) { fprintf(stderr, "no %s\n", path); exit(1); }
-    auto *f = static_cast<uint8_t *>(mmap(nullptr, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0));
-    close(fd);
+    auto *const whole = static_cast<uint8_t *>(mmap(nullptr, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0)), *f = whole;
     if (const auto *fat = reinterpret_cast<fat_header *>(f); fat->magic == FAT_CIGAM) {
         const auto *a = reinterpret_cast<const fat_arch *>(fat + 1);
         for (uint32_t i = 0; i < OSSwapInt32(fat->nfat_arch); i++) if (OSSwapInt32(a[i].cputype) == CPU_TYPE_ARM64) { f += OSSwapInt32(a[i].offset); break; }
@@ -181,7 +180,12 @@ static Image *map(const char *path) {
             const auto *s = reinterpret_cast<const segment_command_64 *>(c);
             image->segments.push_back(s->vmaddr);
             if (!strcmp(s->segname, "__LINKEDIT")) break;
-            memcpy(image->base + s->vmaddr, f + s->fileoff, s->filesize);
+            // The file itself, so that the system can take back what is not written.
+            const uint64_t from = f + s->fileoff - whole, pages = s->filesize & ~uint64_t(vm_page_size - 1);
+            const bool mapped = pages && !((from | s->vmaddr) & (vm_page_size - 1)) &&
+                mmap(image->base + s->vmaddr, pages, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_FIXED, fd, off_t(from)) != MAP_FAILED;
+            const uint64_t done = mapped ? pages : 0;
+            memcpy(image->base + s->vmaddr + done, f + s->fileoff + done, s->filesize - done);
             const auto *k = reinterpret_cast<const section_64 *>(s + 1);
             for (uint32_t i = 0; i < s->nsects; i++) image->sections.push_back({std::string(k[i].segname, strnlen(k[i].segname, 16)), std::string(k[i].sectname, strnlen(k[i].sectname, 16)), k[i].addr, k[i].size, k[i].flags});
             break; }
@@ -192,6 +196,7 @@ static Image *map(const char *path) {
         case LC_DYLD_CHAINED_FIXUPS: image->fixups = f + reinterpret_cast<const linkedit_data_command *>(c)->dataoff; break;
         }
     });
+    close(fd);
     images.push_back(image);
     return image;
 }
@@ -270,7 +275,7 @@ static void prepare(Image *image) {
         const unsigned kind = s.flags & 255;
         if (kind == S_THREAD_LOCAL_REGULAR || kind == S_THREAD_LOCAL_ZEROFILL) low = std::min(low, s.at), high = std::max(high, s.at + s.size);
         if (s.name == "__objc_selrefs") for (uint64_t i = 0; i < s.size; i += 8) { auto *p = reinterpret_cast<SEL *>(image->base + s.at + i); *p = sel_registerName(reinterpret_cast<const char *>(*p)); }
-        if (s.flags & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS)) pieces::changed(image->base + s.at, s.size);
+        if (s.flags & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS)) pieces::later(image->base + s.at, s.size);
     }
     if (high) {
         image->variables = low, image->variablesSize = high - low;
