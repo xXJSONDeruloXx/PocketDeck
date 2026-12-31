@@ -143,7 +143,7 @@ static void closeChannel(Process *p, uint32_t n) {
     p->queues[n] = p->files[n] = 0;
 }
 // Buffers in a program's memory. One is compared at every crossing from the first command on that lets the GPU write to it; most only the CPU writes.
-struct Buffer { size_t size; int times; bool written; };
+struct Buffer { size_t written; int times; };
 static std::unordered_map<uint8_t *, Buffer> buffers;
 static std::mutex buffersLock;
 static std::vector<Process *> over;
@@ -202,18 +202,16 @@ static void share(void *address, size_t size, bool on) {
 }
 extern "C" void fexwasm_shared(void *address, size_t size, int on) { // winemetal_unix.c
     if (on && !find(address)) return;
-    bool written = false;
     {
         std::lock_guard<std::mutex> g(buffersLock);
         if (!on && !buffers.count((uint8_t *)address)) return;
         Buffer &b = buffers[(uint8_t *)address];
-        if (on) { b.times++; b.size = std::max(b.size, size); return; }
+        if (on) { ++b.times; return; }
         if (--b.times > 0) return;
-        written = b.written;
-        size = b.size;
+        size = b.written;
         buffers.erase((uint8_t *)address);
     }
-    if (written) share(address, size, false);
+    if (size) share(address, size, false);
 }
 extern "C" void fexwasm_written(void *resource) {
     id r = (__bridge id)resource;
@@ -221,15 +219,35 @@ extern "C" void fexwasm_written(void *resource) {
     id<MTLBuffer> buffer = [r respondsToSelector:@selector(contents)] ? r : [r respondsToSelector:@selector(buffer)] ? [(id<MTLTexture>)r buffer] : nil;
     if (!buffer || buffer.storageMode == MTLStorageModePrivate) return;
     void *address = buffer.contents;
-    size_t size;
+    const size_t length = buffer.length;
     {
         std::lock_guard<std::mutex> g(buffersLock);
         auto b = buffers.find((uint8_t *)address);
-        if (b == buffers.end() || b->second.written) return;
-        b->second.written = true;
-        size = b->second.size;
+        if (b == buffers.end() || b->second.written >= length) return;
     }
-    share(address, size, true);
+    // Aliases starting at the same address may have different lengths. Publish
+    // coverage only after the last new page is tracked. Never wait for Wine
+    // under buffersLock (window teardown takes the locks in the other order).
+    fexwasm_lock(1);
+    size_t before = length;
+    {
+        std::lock_guard<std::mutex> g(buffersLock);
+        auto b = buffers.find((uint8_t *)address);
+        if (b != buffers.end()) before = b->second.written;
+    }
+    if (before < length) {
+        const uintptr_t base = (uintptr_t)address;
+        size_t start = before ? ((base + before + kUnit - 1) & ~uintptr_t(kUnit - 1)) - base : 0;
+        start = std::min(start, length);
+        if (start < length) share((uint8_t *)address + start, length - start, true);
+        if (start > before) sharedBytes += int64_t(start - before);
+        // The command still owns the buffer. Keep all written pages until
+        // the last alias goes away, including asynchronous GPU work.
+        std::lock_guard<std::mutex> g(buffersLock);
+        auto b = buffers.find((uint8_t *)address);
+        if (b != buffers.end()) b->second.written = length;
+    }
+    fexwasm_lock(0);
 }
 static int onFault(void *address) {
     fexwasm_lock(1);
