@@ -15,7 +15,7 @@ def program(s):
     threads = threads.replace('    pthread_self()->__cleanup_stack = NULL;', '')
     threads += part('int pthread_create(', 'int session_over(').replace(
         'int pthread_create(', 'int start_thread(')
-    threads += part('static bool threads_left(', '// Thread keys:')
+    threads += part('static bool threads_left(', '// The threads that DXMT has')
     return r"""
 #include <assert.h>
 #include <errno.h>
