@@ -489,7 +489,8 @@ EX void app_start(UIWindow *window, NSString *valve) {
     [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *x) { cef_host_fit(); }];
     [NSTimer scheduledTimerWithTimeInterval:10 repeats:YES block:^(NSTimer *x) { watch_memory(); dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         tell_memory();
-        if (shell_development() && !unlink([documents stringByAppendingPathComponent:@"sample.txt"].fileSystemRepresentation)) sample_threads();
+        NSString *sample = [documents stringByAppendingPathComponent:@"sample.txt"], *times = shell_development() ? [NSString stringWithContentsOfFile:sample encoding:NSUTF8StringEncoding error:nil] : nil;
+        if (times && !unlink(sample.fileSystemRepresentation)) for (int n = [times hasPrefix:@"times "] ? [times substringFromIndex:6].intValue : 1; n > 0; n--) sample_threads();
     }); }];
     NSThread *t = [[NSThread alloc] initWithBlock:^{ run(); }];
     t.stackSize = 16 << 20;

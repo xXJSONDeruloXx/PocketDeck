@@ -158,6 +158,16 @@ void sample_threads(void) {
         [said appendFormat:@"thread %u %d%% %s\n", busy[k], usage[k] * 100 / TH_USAGE_SCALE, e.pth_name];
         for (NSString *what in seen[k]) [said appendFormat:@"%lu %@\n", (unsigned long)[seen[k] countForObject:what], what];
     }
+    NSCountedSet<NSString *> *files = [NSCountedSet new];
+    unsigned long whole = 0;
+    for (NSNumber *g in guest) {
+        NSString *file = [guest_place(g.unsignedLongLongValue) componentsSeparatedByString:@"+"][0];
+        for (NSUInteger i = [guest countForObject:g]; i; i--, whole++) [files addObject:file];
+    }
+    NSMutableString *shares = [NSMutableString new];
+    for (NSString *f in [files.allObjects sortedArrayUsingComparator:^(NSString *a, NSString *b) { return [@([files countForObject:b]) compare:@([files countForObject:a])]; }])
+        if ([files countForObject:f] * 50 > whole) [shares appendFormat:@" %@ %lu%%", f, (unsigned long)[files countForObject:f] * 100 / whole];
+    probe_log("sample: the game's own code, %lu:%s", whole, shares.UTF8String);
     for (NSNumber *g in guest) [said appendFormat:@"guest %lu %llx %@\n", (unsigned long)[guest countForObject:g], g.unsignedLongLongValue, guest_place(g.unsignedLongLongValue)];
     for (NSNumber *l in lines) {
         uint32_t w[16];
