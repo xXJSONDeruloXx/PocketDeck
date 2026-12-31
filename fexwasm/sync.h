@@ -186,14 +186,26 @@ template <class Side> struct Sync : Side {
             uint8_t *own = c.unit < kGuestUnits ? this->into(c.unit) : nullptr;
             if (!own) continue;
             const uint32_t s = slotOf[c.unit];
-            uint8_t *copies[2] = {own, s ? this->twin(s - 1) : nullptr};
-            for (uint8_t *to : copies) {
-                if (!to) continue;
-                if (!c.blocks) { memcpy(to, data, kUnit); continue; }
-                for (uint32_t i = 0; i < c.blocks; i++) {
-                    uint8_t *p = to + table[i].index * 16u;
-                    if (table[i].mask == 0xffff) { *(V16 *)p = *(const V16 *)(data + i * 16); continue; }
-                    for (int b = 0; b < 16; b++) if (table[i].mask >> b & 1) p[b] = data[i * 16 + b]; // others may be written meanwhile
+            uint8_t *mirror = s ? this->twin(s - 1) : nullptr;
+            if (!c.blocks) {
+                memcpy(own, data, kUnit);
+                if (mirror) memcpy(mirror, data, kUnit);
+                continue;
+            }
+            for (uint32_t i = 0; i < c.blocks; i++) {
+                const uint32_t at = table[i].index * 16u;
+                const uint8_t *src = data + i * 16;
+                if (table[i].mask == 0xffff) {
+                    const auto v = *(const V16 *)src;
+                    *(V16 *)(own + at) = v;
+                    if (mirror) *(V16 *)(mirror + at) = v;
+                    continue;
+                }
+                // A peer may be writing the other bytes. Store exactly the marked lanes.
+                for (unsigned mask = table[i].mask; mask; mask &= mask - 1) {
+                    const unsigned b = __builtin_ctz(mask);
+                    own[at + b] = src[b];
+                    if (mirror) mirror[at + b] = src[b];
                 }
             }
         }
@@ -215,12 +227,29 @@ struct Message {
                        // From the web: microseconds in guest code, and in extra those of finding the changes
     uint32_t calls;    // from the web: bytes of the native calls that come before the reason, at kBody + kRoom. After Install: of the units that went.
     uint32_t work[5];  // from the web: Sync::Work
+    uint32_t check;    // from the web: see checksum()
 };
 enum Installed : uint32_t { Done, Shrunk, Failed }; // Shrunk: there was no room, and the worker let go of others
 enum Kind : uint32_t { Run = 16, Install, Part, Quit, Query, Forget }; // apart from the reasons in emit.h. // Query: CPUID or XGETBV of `table`, `count`, answered at kBody
 constexpr uint32_t kState = 3072;               // bytes of CPU state in every message, at offset 64
+constexpr uint32_t kExtraSize = 96;             // and behind them the emitter's Extra
 constexpr uint32_t kBody = 4096, kHalf = 4u << 20; // the app's message starts at 0, the web's at kHalf
 constexpr uint32_t kRoom = 1u << 20;               // most change records in one message; the extra bytes follow them
+
+// A write to the file takes a worker 4.6 us on an iPhone 15 Plus, whatever its size, and no order holds within one. So a message comes in one write with a
+// checksum, and has arrived when that is right. A large one comes before its sequence instead, and has a checksum of the header alone, which begins with kLarge.
+// reply() in worker.mjs does the other half.
+constexpr uint32_t kOnce = 32768, kLarge = 1; // most change records in one write
+inline uint32_t checksum(const uint8_t *p, uint32_t size, uint32_t h) { // size: a multiple of 16
+    typedef uint32_t V4 __attribute__((vector_size(16), aligned(1), may_alias));
+    V4 s = {h, 1, 2, 3};
+    for (uint32_t i = 0; i < size; i += 16) s = (s << 7 | s >> 25) + *(const V4 *)(p + i);
+    return ((s[0] * 31 + s[1]) * 31 + s[2]) * 31 + s[3];
+}
+inline uint32_t checksumWords(const uint8_t *p, uint32_t count, uint32_t h) {
+    for (uint32_t i = 0, w; i < count; i++) { memcpy(&w, p + i * 4, 4); h = h * 31 + w; }
+    return h;
+}
 
 // The top of the shared WebAssembly memory.
 constexpr uint32_t kTwins = 0xF0000000, kTwinSlots = 7168;

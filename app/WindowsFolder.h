@@ -23,6 +23,10 @@ static inline bool prepared_windows(void) {
             !S_ISREG(st.st_mode) || st.st_size <= 0) return false;
     return true;
 }
+// The files of the app that needs no unlock. Their code is in the app, signed, so they belong to one version of it.
+static inline NSString *signed_windows(void) {
+    return [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"windows-signed"];
+}
 static inline NSString *classic_windows(void) {
     NSString *root = personal_windows();
     NSString *separate = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"windows-classic"];
@@ -31,7 +35,10 @@ static inline NSString *classic_windows(void) {
     NSString *mark = [root stringByAppendingPathComponent:@"version"];
     // A transfer can start with shared files. Classic installs carry a version.
     if (lstat(mark.fileSystemRepresentation, &st)) {
-        for (NSString *name in @[@"libwindows.dylib", @"windows.state"])
+        if (errno != ENOENT) return separate;
+        for (NSString *name in @[@"libwindows.dylib", @"windows.state", @"aarch64-windows",
+                                 @"arm64ec-windows", @"i386-windows", @"libvulkan_kosmickrisp.dylib",
+                                 @"compat", @"cacert.pem", @"without.txt"])
             if (!lstat([root stringByAppendingPathComponent:name].fileSystemRepresentation, &st) || errno != ENOENT) return separate;
     }
     for (NSString *name in @[@"web", @"prepared", @"aarch64-windows/code.dylib"])

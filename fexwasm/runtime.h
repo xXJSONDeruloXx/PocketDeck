@@ -47,7 +47,7 @@ struct Native {
     bool single[kGuestUnits];      // it has none
     static constexpr size_t kSeconds = 4096;
     std::deque<uint32_t> recent;   // units with such an address, or that had one
-    bool again[kGuestUnits];       // used since it came there
+    enum : uint8_t { Absent, Queued, Reused } age[kGuestUnits]; // one entry per unit in recent
     struct { uint32_t next, units; } streams[8]; // recent runs of faults: the unit after what was opened, and how many the last one opened
     uint32_t stream;
     std::vector<uint32_t> pending;
@@ -153,6 +153,7 @@ private:
     void send(uint32_t kind);
     void sendEmpty(uint32_t kind);
     void receive();
+    bool arrived(); // whether all of the message is there, and not only its sequence
     Step finish(uint8_t *state, uint32_t size);
 };
 }

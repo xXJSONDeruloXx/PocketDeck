@@ -68,6 +68,7 @@ EXPORT("state") uint32_t stateAt() { // for the trace: the lock, batches made an
 }
 EXPORT("begin") void begin(uint32_t thread) { __atomic_store_n(&web.running[thread], __atomic_load_n(&web.epoch, __ATOMIC_SEQ_CST), __ATOMIC_SEQ_CST); }
 EXPORT("end") void end(uint32_t thread) { __atomic_store_n(&web.running[thread], 0, __ATOMIC_SEQ_CST); }
+EXPORT("checksum") uint32_t checksum(const uint8_t *p, uint32_t size, uint32_t h) { return fexwasm::checksum(p, size, h); }
 EXPORT("collect") void collect(uint8_t *out, uint32_t *result) {
     auto b = web.collect(out, fexwasm::kRoom);
     result[0] = b.length; result[1] = b.ticket; result[2] = b.after; result[3] = b.more;

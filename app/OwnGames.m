@@ -1,6 +1,7 @@
 // Windows games that are not from Steam. On a Steam Deck one adds them on the desktop; here their folder comes from the Files app and is copied to
 // Documents/Games, and Steam's page (steam-play.js) adds them to Steam as its "Add a Non-Steam Game" does, with Proton as their tool.
 #import <UIKit/UIKit.h>
+#include "Name.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 static NSString *const KEPT = @"ownGames";  // what Steam has still to be told: {add: [[name, program]], remove: [program]}
@@ -85,7 +86,7 @@ static OwnGames *asking;
         [[NSURL fileURLWithPath:games()] setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
         [[NSFileCoordinator new] coordinateReadingItemAtURL:from options:0 error:&late byAccessor:^(NSURL *url) {
             NSArray *in = programs(url.path);
-            if (!in.count) { bad = [NSError errorWithDomain:@"DroidDeck" code:1 userInfo:@{NSLocalizedDescriptionKey: @"There is no Windows program in that folder"}]; return; }
+            if (!in.count) { bad = [NSError errorWithDomain:@APP_NAME code:1 userInfo:@{NSLocalizedDescriptionKey: @"There is no Windows program in that folder"}]; return; }
             NSError *e = nil;
             if (![FILES copyItemAtPath:url.path toPath:part error:&e] || ![FILES moveItemAtPath:part toPath:to error:&e]) bad = e;
         }];

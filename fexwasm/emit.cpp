@@ -13,6 +13,7 @@ using State = FEXCore::Core::CPUState;
 
 namespace fexwasm {
 static_assert(sizeof(State) <= kExtra);
+constexpr uint32_t kThrough = ~0u; // Reloc::Function: the lookup for calls
 constexpr uint32_t kNZCV = offsetof(State, flags) + FEXCore::X86State::RFLAG_NZCV_LOC;
 constexpr uint32_t extra(size_t field) { return kExtra + uint32_t(field); }
 #define EXTRA(f) extra(offsetof(Extra, f))
@@ -26,10 +27,10 @@ struct Code : Bytes {
         u8(0);
     }
     static unsigned jumpSize(bool is64) { return is64 ? 11 : 6; } // of the argument
-    void jump(uint32_t ordinal, bool is64) {
+    void jump(uint32_t ordinal, bool is64, uint8_t how = ReturnCall) {
         relocs.push_back({size(), Reloc::Jump, ordinal});
         for (unsigned i = 0; i < jumpSize(is64); i++) u8(0);
-        u8(ReturnCall);
+        u8(how);
         for (int i = 0; i < 5; i++) u8(0);
     }
 };
@@ -73,7 +74,8 @@ struct Frame {
     void reason(uint32_t r) { state(); i32(r); mem(I32Store, EXTRA(reason)); }
 };
 
-struct Val { uint8_t t = None; uint32_t l = 0; bool k = false; uint64_t c = 0; };
+// bare: local of the float in lane 0, of wide bytes, if known; rest: a vector with the other lanes. A chain of scalar operations then needs no vectors.
+struct Val { uint8_t t = None; uint32_t l = 0; bool k = false; uint64_t c = 0; uint8_t wide = 0; uint32_t bare = 0, rest = 0; };
 enum { N, Z, C, V };
 struct Flag {
     enum Kind { Loc, Const, Sign, Zero, GeU, CarryAdd, SubV, AddV, Bit, FLt, FEq, FNlt, FUno } k = Loc;
@@ -102,11 +104,23 @@ public:
     uint32_t locals = 0;
     uint32_t fl[4] = {}, pcLocal = 0, xl[16] = {};
     uint32_t xmmUsed = 0, xmmStored = 0;
+    Val xv[16]; // what the vector registers hold, as far as this block knows
     bool looped = false;
     Flag cur[4];
     std::map<uint32_t, unsigned> order; // CodeBlock node -> position
     std::vector<std::pair<uint64_t, unsigned>> returns; // address and position of the blocks that calls return to
     unsigned blocks = 0, here = 0, nest = 0;
+    // The open labels, outermost first: a block's position for the label that ends where it begins, ~position for the loop that begins with it, or one of these.
+    static constexpr int kLeave = 1 << 30, kDispatch = kLeave + 1;
+    std::vector<int> labels;
+    std::vector<int> loopEnd; // the last block of the loop that begins with this one, -1 for none. Loops that are entered in the middle have none: they go through the dispatcher.
+    std::vector<int> level;        // the innermost loop around each block, by its first block, which is not in its own; -1 for none
+    void label(int l) { for (size_t i = labels.size(); i--;) if (labels[i] == l) { c.uleb(labels.size() - 1 - i + nest); return; } fail("a jump without a label"); c.uleb(0); }
+    void label(int l, unsigned inside) { nest += inside; label(l); nest -= inside; }
+    void open(int l) { op(l < 0 ? Loop : Block); c.u8(0x40); labels.push_back(l); }
+    void openLevel(int loop, unsigned first, unsigned last) { for (unsigned b = last + 1; b-- > first;) if (level[b] == loop) open(int(b)); }
+    void close() { op(End); labels.pop_back(); }
+    void findLoops(const std::vector<std::pair<unsigned, unsigned>> &jumps);
     bool ended = false, leaves = false;
     bool ordered = false; // no guest memory access since the last fence
 
@@ -175,6 +189,23 @@ public:
         auto v = val(a);
         if (v.t != V128) { fail("expected a vector"); return v128(0, 0); }
         get(v.l);
+    }
+    uint32_t bare(OrderedNodeWrapper a, bool w) { // lane 0 as a float
+        auto v = val(a);
+        if (v.t != V128) { fail("expected a vector"); return local(w ? F64 : F32); }
+        if (v.wide == (w ? 8 : 4)) return v.bare;
+        const auto l = local(w ? F64 : F32);
+        get(v.l); lane(w ? 33 : 31, 0); set(l);
+        auto &to = vals[a.ID().Value];
+        to.wide = w ? 8 : 4; to.bare = l; to.rest = v.l;
+        return l;
+    }
+    // The float on the stack in lane 0 of a vector.
+    void defBare(uint32_t id, bool w, const Val &from) {
+        const uint32_t rest = from.wide == (w ? 8 : 4) ? from.rest : from.l, l = local(w ? F64 : F32);
+        set(l);
+        get(rest); get(l); lane(w ? 34 : 32, 0); def(id, V128);
+        vals[id].wide = w ? 8 : 4; vals[id].bare = l; vals[id].rest = rest;
     }
     uint32_t cached(OrderedNodeWrapper a, bool w) { // operand in a local of the wanted width
         auto v = val(a);
@@ -246,10 +277,14 @@ public:
             const uint8_t fop = x.k == Flag::FEq ? (w ? F64Eq : F32Eq) : (w ? F64Lt : F32Lt);
             const uint32_t ex = w ? 33 : 31;
             if (x.k == Flag::FUno) {
-                for (auto *s : {&x.a, &x.b}) { get(s->l); lane(ex, 0); get(s->l); lane(ex, 0); op(w ? F64Ne : F32Ne); }
+                for (auto *s : {&x.a, &x.b}) {
+                    for (int i = 0; i < 2; i++) { if (s->wide == (w ? 8 : 4)) get(s->bare); else { get(s->l); lane(ex, 0); } }
+                    op(w ? F64Ne : F32Ne);
+                }
                 op(I32Or);
             } else {
-                get(x.a.l); lane(ex, 0); get(x.b.l); lane(ex, 0); op(fop);
+                for (auto *s : {&x.a, &x.b}) { if (s->wide == (w ? 8 : 4)) get(s->bare); else { get(s->l); lane(ex, 0); } }
+                op(fop);
                 if (x.k == Flag::FNlt) op(I32Eqz);
             }
             break;
@@ -365,7 +400,7 @@ public:
         if (scale > 1) { i32(__builtin_ctz(scale)); op(I32Shl); }
         op(I32Add);
     }
-    void fence() { if (!ordered) { c.u8(0xfe); c.u8(3); c.u8(0); } ordered = true; }
+    void fence() { if (!ordered && !walks[here]) { c.u8(0xfe); c.u8(3); c.u8(0); } ordered = true; }
     void load(unsigned size, bool fpr, uint32_t offset = 0) { // address on the stack
         ordered = false;
         if (fpr) {
@@ -427,6 +462,24 @@ public:
     std::unordered_map<uint32_t, Near> stores; // of this block, by node
     const Near *group = nullptr;
     void plan(Ref block);
+    // Follows registers and constants through a block.
+    struct Place { uint64_t root; int64_t at; }; // the value of a register when the block began, a number or another value, and what was added to it
+    static constexpr uint64_t kRegister = 1ull << 32, kNumber = 2ull << 32;
+    struct Follow {
+        const Emitter &e;
+        std::unordered_map<uint32_t, Place> known;
+        std::unordered_map<uint64_t, std::pair<Place, Place>> sums; // values that are the sum of two others
+        Place registers[32];
+        explicit Follow(const Emitter &e) : e(e) { for (unsigned i = 0; i < 32; i++) registers[i] = {kRegister + i, 0}; }
+        bool number(OrderedNodeWrapper a, int64_t &v) const;
+        Place of(OrderedNodeWrapper a) const;
+        void step(Ref node, const IROp_Header *h);
+    };
+    // Blocks that jump to themselves and whose memory accesses all move on each time, as in a copy written as a loop. FEX does not order the accesses of
+    // rep movs among each other either, and a barrier for each byte is slow. The loop is ordered as a whole, by fences where it is entered and left.
+    std::vector<bool> walks;
+    bool walking(Ref block) const;
+    void barrier() { c.u8(0xfe); c.u8(3); c.u8(0); }
     // Stores a value; the address is on the stack.
     bool toState(OrderedNodeWrapper addr) const { return ir.GetOp<IROp_Header>(addr)->Op == OP_FORMCONTEXTADDRESS; } // the CPU state is no guest memory
     void store(unsigned size, const Val &v, uint32_t offset = 0, bool own = false) {
@@ -443,6 +496,11 @@ public:
                 return;
             }
             get(a);
+        }
+        if (fpr && v.wide == size) {
+            get(v.bare); f.mem(size == 8 ? F64Store : F32Store, offset);
+            ordered = false;
+            return;
         }
         if (fpr) get(v.l); else push(v, size == 8);
         raw(size, fpr, offset);
@@ -543,6 +601,9 @@ public:
     void loadXmm() {
         for (int i = 0; i < 16; i++) if (xmmUsed >> i & 1) { f.state(); smem(0, offsetof(State, xmm) + i * 16); set(xl[i]); }
     }
+    void loadFlags() {
+        for (int i = 0; i < 4; i++) { get(f.nzcv()); i32(31 - i); op(I32ShrU); if (i) { i32(1); op(I32And); } set(fl[i]); }
+    }
     void saveXmm() {
         for (int i = 0; i < 16; i++) if (xmmStored >> i & 1) { f.state(); get(xl[i]); smem(11, offsetof(State, xmm) + i * 16); }
     }
@@ -550,7 +611,7 @@ public:
     void leave(uint32_t reason, unsigned inside = 0) {
         pack(); set(f.nzcv());
         i32(reason); set(pcLocal);
-        op(Br); c.uleb((looped ? blocks - here : 0) + nest + inside);
+        op(Br); label(kLeave, inside);
         ended = leaves = true;
     }
     void leaving() {
@@ -563,9 +624,37 @@ public:
         f.state(); push(v, true); f.mem(I64Store, offsetof(State, rip));
     }
     bool stale = false; // the next exit reports changed code
-    void exitTo(OrderedNodeWrapper to) {
+    // A call whose return address is a block of this region. The callee leaves the registers in the state, as every exit does, and tells where to go on.
+    // When that is not here, this function returns too, down to the one that waits for the address or to enter().
+    void callAndGoOn(const Val &v, bool direct, uint32_t ordinal, uint64_t back, unsigned block) {
+        const uint32_t depth = local(I32), flags = local(I32);
+        pack(); set(flags);
+        f.state(); f.mem(I32Load, EXTRA(depth)); tee(depth); i32(kDepth); op(I32LtU);
+        op(If); c.u8(0x40);
+        f.state(); get(depth); i32(1); op(I32Add); f.mem(I32Store, EXTRA(depth));
+        for (unsigned i = 0; i < f.regs() + 2; i++) get(i);
+        get(flags);
+        if (direct) c.jump(ordinal, is64, Call);
+        else { push(v, is64); c.fn(Call, false, kThrough); }
+        f.state(); get(depth); f.mem(I32Store, EXTRA(depth));
+        f.state(); f.mem(I32Load, EXTRA(reason)); f.state(); f.mem(I32Load, EXTRA(poll)); op(I32Or);
+        f.state(); f.mem(I64Load, offsetof(State, rip)); i64(back); op(I64Ne); op(I32Or);
+        op(If); c.u8(0x40); op(Return); op(End);
+        f.loadInts();
+        for (unsigned i = f.params(); i--;) set(i);
+        loadXmm();
+        loadFlags();
+        i32(block); set(pcLocal);
+        op(Br); label(kDispatch, 1);
+        op(End);
+        for (unsigned i = 0; i < f.regs() + 2; i++) get(i);
+        get(flags);
+    }
+    void exitTo(const IROp_ExitFunction *exit) {
+        const auto to = exit->NewRIP;
         Val v = val(to);
         if (stale) { stale = false; rip(v); return leave(Stale); }
+        if (exit->Hint == BranchHint::Return) { rip(v); return leave(Continue); }
         const bool direct = v.k;
         uint32_t ordinal = direct ? m.target(is64 ? v.c : uint32_t(v.c)) : 0;
         if (direct && ordinal <= m.index[pc]) { // a possible loop: let the runtime in when it asks
@@ -576,8 +665,17 @@ public:
             op(End);
         }
         saveXmm();
-        for (unsigned i = 0; i < f.regs() + 2; i++) get(i);
-        pack();
+        const auto here = [&] {
+            uint64_t back;
+            if (exit->Hint != BranchHint::Call || exit->CallReturnAddress.IsInvalid() || !constant(exit->CallReturnAddress, back)) return false;
+            if (!is64) back = uint32_t(back);
+            for (auto [at, block] : returns) if (at == back) { callAndGoOn(v, direct, ordinal, back, block); return true; }
+            return false;
+        };
+        if (!here()) {
+            for (unsigned i = 0; i < f.regs() + 2; i++) get(i);
+            pack();
+        }
         if (direct) c.jump(ordinal, is64);
         else { push(v, is64); c.fn(ReturnCall, false, 0); }
         ended = true;
@@ -588,15 +686,17 @@ public:
     }
     void jump(OrderedNodeWrapper block) {
         unsigned to = order.at(block.ID().Value);
-        if (to > here) { op(Br); c.uleb(to - here - 1 + nest); return; }
-        i32(to); set(pcLocal);
+        if (to != here && (walks[to] || walks[here])) barrier();
+        if (to > here) { op(Br); label(int(to)); return; }
+        const int back = loopEnd[to] >= int(here) ? ~int(to) : kDispatch;
+        if (back == kDispatch) { i32(to); set(pcLocal); }
         const auto *b = ir.GetOp<IROp_CodeBlock>(block);
         if (!b->GuestEntryOffset && !b->EntryPoint && to) { // FEX's own loop inside one instruction: it ends, and has no address to go on from
-            op(Br); c.uleb(blocks - 1 - here + nest);
+            op(Br); label(back);
             return;
         }
         // A loop inside the region polls too.
-        f.state(); f.mem(I32Load, EXTRA(poll)); op(I32Eqz); op(BrIf); c.uleb(blocks - 1 - here + nest);
+        f.state(); f.mem(I32Load, EXTRA(poll)); op(I32Eqz); op(BrIf); label(back);
         Val at; at.k = true; at.t = I64;
         at.c = start(b);
         rip(at);
@@ -670,13 +770,44 @@ void Emitter::visit(Ref node, const IROp_Header *h) {
     fail(std::string(GetName(h->Op)).c_str());
 }
 
+// Which loops can be loops of WebAssembly: those entered at their first block only.
+void Emitter::findLoops(const std::vector<std::pair<unsigned, unsigned>> &jumps) {
+    std::vector<int> last(blocks, -1);
+    for (auto [from, to] : jumps) if (to <= from) last[to] = std::max(last[to], int(from));
+    for (bool again = true; again;) { // one that begins in another ends in it
+        again = false;
+        for (unsigned a = 0; a < blocks; a++) for (int b = int(a) + 1; b <= last[a]; b++) if (last[b] > last[a]) { last[a] = last[b]; again = true; }
+    }
+    std::vector<bool> dispatched(blocks); // blocks that the dispatcher goes to
+    for (auto [at, block] : returns) dispatched[block] = true;
+    for (bool again = true; again;) {
+        again = false;
+        for (unsigned a = 0; a < blocks; a++) {
+            if (last[a] < 0) continue;
+            const auto inside = [&](unsigned b) { return b > a && int(b) <= last[a]; };
+            bool good = std::none_of(jumps.begin(), jumps.end(), [&](auto j) { return inside(j.second) && !inside(j.first) && j.first != a; });
+            for (unsigned b = a + 1; good && int(b) <= last[a]; b++) good = !dispatched[b];
+            if (!good) { last[a] = -1; dispatched[a] = again = true; }
+        }
+    }
+    loopEnd = last;
+    level.assign(blocks, -1);
+    for (unsigned a = 0; a < blocks; a++) { // inner ones come later and win
+        if (last[a] < 0) continue;
+        for (int b = int(a) + 1; b <= last[a]; b++) level[b] = int(a);
+    }
+}
+
 void Emitter::scan() {
+    std::vector<std::pair<unsigned, uint32_t>> goes;
     for (auto [block, header] : ir.GetBlocks()) {
         const auto *b = header->C<IROp_CodeBlock>();
         if (blocks && b->EntryPoint) returns.emplace_back(start(b), blocks);
         order[ir.GetID(block).Value] = blocks++;
         for (auto [node, h] : ir.GetCode(block)) {
             if (h->Op == OP_JUMP || h->Op == OP_CONDJUMP) looped = true;
+            if (h->Op == OP_JUMP) goes.emplace_back(blocks - 1, h->C<IROp_Jump>()->TargetBlock.ID().Value);
+            else if (h->Op == OP_CONDJUMP) for (auto to : {h->C<IROp_CondJump>()->TrueBlock, h->C<IROp_CondJump>()->FalseBlock}) goes.emplace_back(blocks - 1, to.ID().Value);
             if (h->Op == OP_LOADREGISTER) {
                 auto o = h->C<IROp_LoadRegister>();
                 if (o->Class == RegClass::FPR) xmmUsed |= 1u << o->Reg;
@@ -688,34 +819,79 @@ void Emitter::scan() {
     }
     xmmUsed |= xmmStored;
     looped |= blocks > 1;
+    std::vector<std::pair<unsigned, unsigned>> jumps;
+    for (auto [from, to] : goes) jumps.emplace_back(from, order.at(to));
+    findLoops(jumps);
+    for (auto [block, header] : ir.GetBlocks()) walks.push_back(!walks.empty() && !header->C<IROp_CodeBlock>()->EntryPoint && walking(block));
 }
 
-// Follows registers and constants through a block to see which stores are near each other.
+bool Emitter::Follow::number(OrderedNodeWrapper a, int64_t &v) const {
+    if (a.IsInvalid()) { v = 0; return true; }
+    const auto *o = e.ir.GetOp<IROp_Header>(a);
+    if (o->Op == OP_INLINECONSTANT) v = int64_t(o->C<IROp_InlineConstant>()->Constant);
+    else if (o->Op == OP_CONSTANT) v = int64_t(o->C<IROp_Constant>()->Constant);
+    else return false;
+    if (!e.is64) v = int32_t(v);
+    return true;
+}
+Emitter::Place Emitter::Follow::of(OrderedNodeWrapper a) const {
+    int64_t v;
+    if (number(a, v)) return {kNumber, v};
+    const auto it = known.find(a.ID().Value);
+    return it != known.end() ? it->second : Place{a.ID().Value, 0};
+}
+void Emitter::Follow::step(Ref node, const IROp_Header *h) {
+    const uint32_t id = e.ir.GetID(node).Value;
+    int64_t v;
+    switch (h->Op) {
+    case OP_LOADREGISTER: { auto o = h->C<IROp_LoadRegister>(); if (o->Class == RegClass::GPR && o->Reg < e.f.regs()) known[id] = registers[o->Reg]; break; }
+    case OP_STOREREGISTER: { PhysicalRegister r(node); if (r.AsRegClass() == RegClass::GPRFixed && r.Reg < e.f.regs()) registers[r.Reg] = of(h->Args[0]); break; }
+    case OP_COPY: case OP_RMWHANDLE: known[id] = of(h->Args[0]); break;
+    case OP_ADD: case OP_ADDWITHFLAGS: case OP_SUB: case OP_SUBWITHFLAGS:
+        if (OpSizeToSize(h->Size) != (e.is64 ? 8 : 4)) break;
+        if (h->Op == OP_ADD && !number(h->Args[1], v)) sums[id] = {of(h->Args[0]), of(h->Args[1])};
+        else if (number(h->Args[1], v)) { const Place p = of(h->Args[0]); known[id] = {p.root, p.at + (h->Op == OP_ADD || h->Op == OP_ADDWITHFLAGS ? v : -v)}; }
+        break;
+    case OP_ADDSHIFT: sums[id] = {of(h->Args[0]), of(h->Args[1])}; break;
+    case OP_PUSH: { auto o = h->C<IROp_Push>(); const Place p = of(o->Addr); known[id] = {p.root, p.at - OpSizeToSize(o->ValueSize)}; break; }
+    case OP_POP: { auto o = h->C<IROp_Pop>(); const Place p = of(o->InoutAddr); known[o->InoutAddr.ID().Value] = {p.root, p.at + OpSizeToSize(o->Size)}; break; }
+    default: break;
+    }
+}
+
+bool Emitter::walking(Ref block) const {
+    Follow follow(*this);
+    std::vector<std::pair<Place, Place>> accesses; // address and offset
+    bool again = false;
+    for (auto [node, h] : ir.GetCode(block)) {
+        follow.step(node, h);
+        switch (h->Op) {
+        case OP_LOADMEMTSO: { auto o = h->C<IROp_LoadMem>(); accesses.emplace_back(follow.of(o->Addr), follow.of(o->Offset)); break; }
+        case OP_STOREMEMTSO: { auto o = h->C<IROp_StoreMem>(); accesses.emplace_back(follow.of(o->Addr), follow.of(o->Offset)); break; }
+        case OP_CONDJUMP: { auto o = h->C<IROp_CondJump>(); again = o->TrueBlock.ID() == ir.GetID(block) || o->FalseBlock.ID() == ir.GetID(block); break; }
+        case OP_FENCE: case OP_CAS: case OP_CASPAIR: case OP_ATOMICSWAP: case OP_ATOMICFETCHADD: case OP_ATOMICFETCHSUB: case OP_ATOMICFETCHAND: case OP_ATOMICFETCHOR:
+        case OP_ATOMICFETCHXOR: case OP_ATOMICFETCHCLR: case OP_ATOMICFETCHNEG: case OP_SYSCALL: case OP_THUNK: case OP_BREAK: return false;
+        default: break;
+        }
+    }
+    if (!again || accesses.empty()) return false;
+    // Of two parts one has to move: a loop that waits for another thread reads the same place.
+    const std::function<bool(const Place &)> moves = [&](const Place &p) {
+        if (const auto sum = follow.sums.find(p.root); sum != follow.sums.end()) return moves(sum->second.first) != moves(sum->second.second);
+        if (p.root < kRegister || p.root >= kNumber) return false;
+        const Place &end = follow.registers[p.root - kRegister];
+        return end.root == p.root && end.at;
+    };
+    return std::all_of(accesses.begin(), accesses.end(), [&](const auto &a) { return moves(a.first) != moves(a.second); });
+}
+
+// Sees which stores of a block are near each other.
 void Emitter::plan(Ref block) {
     stores.clear();
     if (!m.opt.storeMap) return;
-    struct Place { uint64_t root; int64_t at; };
     struct Group { uint64_t root; int64_t low, high, from; uint32_t first; };
-    constexpr uint64_t kRegister = 1ull << 32, kNumber = 2ull << 32;
-    std::unordered_map<uint32_t, Place> known;
     std::vector<Group> groups;
-    Place registers[32];
-    for (unsigned i = 0; i < 32; i++) registers[i] = {kRegister + i, 0};
-    const auto number = [&](OrderedNodeWrapper a, int64_t &v) {
-        if (a.IsInvalid()) { v = 0; return true; }
-        const auto *o = ir.GetOp<IROp_Header>(a);
-        if (o->Op == OP_INLINECONSTANT) v = int64_t(o->C<IROp_InlineConstant>()->Constant);
-        else if (o->Op == OP_CONSTANT) v = int64_t(o->C<IROp_Constant>()->Constant);
-        else return false;
-        if (!is64) v = int32_t(v);
-        return true;
-    };
-    const auto of = [&](OrderedNodeWrapper a) -> Place {
-        int64_t v;
-        if (number(a, v)) return {kNumber, v};
-        const auto it = known.find(a.ID().Value);
-        return it != known.end() ? it->second : Place{a.ID().Value, 0};
-    };
+    Follow follow(*this);
     const auto store = [&](uint32_t id, Place p, unsigned size) {
         for (auto &g : groups) {
             const int64_t low = std::min(g.low, p.at), high = std::max(g.high, p.at + size);
@@ -731,19 +907,13 @@ void Emitter::plan(Ref block) {
         const uint32_t id = ir.GetID(node).Value;
         const unsigned size = OpSizeToSize(h->Size);
         int64_t v;
+        follow.step(node, h);
         switch (h->Op) {
-        case OP_LOADREGISTER: { auto o = h->C<IROp_LoadRegister>(); if (o->Class == RegClass::GPR && o->Reg < f.regs()) known[id] = registers[o->Reg]; break; }
-        case OP_STOREREGISTER: { PhysicalRegister r(node); if (r.AsRegClass() == RegClass::GPRFixed && r.Reg < f.regs()) registers[r.Reg] = of(h->Args[0]); break; }
-        case OP_COPY: case OP_RMWHANDLE: known[id] = of(h->Args[0]); break;
-        case OP_ADD: case OP_ADDWITHFLAGS: case OP_SUB: case OP_SUBWITHFLAGS:
-            if (size == (is64 ? 8 : 4) && number(h->Args[1], v)) { const Place p = of(h->Args[0]); known[id] = {p.root, p.at + (h->Op == OP_ADD || h->Op == OP_ADDWITHFLAGS ? v : -v)}; }
-            break;
-        case OP_PUSH: { auto o = h->C<IROp_Push>(); const unsigned n = OpSizeToSize(o->ValueSize); const Place p = of(o->Addr); known[id] = {p.root, p.at - n}; store(id, known[id], n); break; }
-        case OP_POP: { auto o = h->C<IROp_Pop>(); const Place p = of(o->InoutAddr); known[o->InoutAddr.ID().Value] = {p.root, p.at + OpSizeToSize(o->Size)}; break; }
+        case OP_PUSH: store(id, follow.known[id], OpSizeToSize(h->C<IROp_Push>()->ValueSize)); break;
         case OP_STOREMEM: case OP_STOREMEMTSO: {
             auto o = h->C<IROp_StoreMem>();
-            if (toState(o->Addr) || !number(o->Offset, v)) break;
-            const Place p = of(o->Addr);
+            if (toState(o->Addr) || !follow.number(o->Offset, v)) break;
+            const Place p = follow.of(o->Addr);
             store(id, {p.root, p.at + v}, size);
             break;
         }
@@ -761,21 +931,25 @@ bool Emitter::run(Bytes &out, std::vector<Reloc> &relocs) {
     for (auto &l : fl) l = local(I32);
     for (int i = 0; i < 16; i++) if (xmmUsed >> i & 1) xl[i] = local(V128);
     loadXmm();
-    for (int i = 0; i < 4; i++) { get(f.nzcv()); i32(31 - i); op(I32ShrU); if (i) { i32(1); op(I32And); } set(fl[i]); }
-    op(Block); c.u8(0x40);
+    loadFlags();
+    open(kLeave);
     if (looped) {
-        op(Loop); c.u8(0x40);
-        for (unsigned i = 1; i < blocks; i++) { op(Block); c.u8(0x40); }
-        op(Block); c.u8(0x40);
+        op(Loop); c.u8(0x40); labels.push_back(kDispatch);
+        openLevel(-1, 0, blocks - 1);
         get(pcLocal); op(BrTable); c.uleb(blocks - 1);
-        for (unsigned i = 0; i < blocks; i++) c.uleb(i);
-        op(End);
+        for (unsigned i = 0; i < blocks; i++) label(level[i] < 0 ? int(i) : 0); // nothing goes to the middle of a loop
     }
     for (auto &p : pool) p = {};
     for (auto [block, header] : ir.GetBlocks()) {
         for (auto &p : pool) p.used = 0;
+        if (looped) {
+            while (labels.back() < 0 && loopEnd[~labels.back()] < int(here)) close();
+            close(); // the label of this block
+            if (loopEnd[here] >= 0) { open(~int(here)); openLevel(int(here), here + 1, unsigned(loopEnd[here])); }
+        }
         std::fill(vals.begin(), vals.end(), Val{});
         x87.clear();
+        for (auto &x : xv) x = {};
         for (auto &x : cur) x = {};
         ended = ordered = false;
         precise = 0;
@@ -792,10 +966,10 @@ bool Emitter::run(Bytes &out, std::vector<Reloc> &relocs) {
             }
         }
         if (!ended) op(Unreachable);
-        if (++here < blocks) op(End);
+        here++;
     }
-    if (looped) { op(End); op(Unreachable); }
-    op(End);
+    while (labels.size() > 1) { close(); op(Unreachable); }
+    close();
     if (leaves) leaving(); else op(Unreachable);
     op(End);
     Bytes body;
@@ -837,27 +1011,32 @@ bool Module::next(uint64_t &pc, const std::function<bool(uint64_t)> &elsewhere) 
     return true;
 }
 
-// Looks the target up; without a translation it stores the registers and returns to the runtime.
-static void enterWay(Frame &f, uint32_t type, const std::function<void()> &way) { // the registers are on the stack
+static void enterWay(Frame &f, uint32_t type, const std::function<void()> &way, uint8_t how) { // the registers are on the stack
     way(); f.i32(kSlotBits); f.op(I32ShrU);
     way(); f.i32((1u << kSlotBits) - 1); f.op(I32And);
-    f.op(ReturnCallIndirect); f.c.uleb(type); f.c.uleb(0);
+    f.op(how); f.c.uleb(type); f.c.uleb(0);
 }
-static void lookup(Code &c, bool is64, uint32_t type) {
+// Leaves the entry of the lookup table for a pc in a local, and whether it is that pc's on the stack.
+static void find(Frame &f, const std::function<void()> &pc, uint32_t entry) {
+    f.state(); f.mem(I32Load, EXTRA(lookup));
+    pc(); pc(); f.i32(kLookupBits); f.op(I32ShrU); f.op(I32Xor); f.i32((1u << kLookupBits) - 1); f.op(I32And);
+    f.i32(3); f.op(I32Shl); f.op(I32Add);
+    f.mem(I64Load, 0); f.tee(entry); f.op(I32WrapI64); pc(); f.op(I32Eq);
+    f.get(entry); f.i64(32); f.op(I64ShrU); f.op(I64Eqz); f.op(I32Eqz); f.op(I32And);
+}
+// Looks the target up; without a translation it stores the registers and returns to the runtime. how: CallIndirect for calls, which WebKit does faster than a jump.
+static void lookup(Code &c, bool is64, uint32_t type, uint8_t how) {
     Frame f{c, is64};
     const uint32_t to = f.params(), entry = to + 1;
     auto pc = [&] { f.get(to); if (is64) f.op(I32WrapI64); };
     c.uleb(1); c.uleb(1); c.u8(I64);
     f.state(); f.mem(I32Load, EXTRA(poll)); f.op(I32Eqz);
     f.op(If); c.u8(0x40);
-    f.state(); f.mem(I32Load, EXTRA(lookup));
-    pc(); pc(); f.i32(kLookupBits); f.op(I32ShrU); f.op(I32Xor); f.i32((1u << kLookupBits) - 1); f.op(I32And);
-    f.i32(3); f.op(I32Shl); f.op(I32Add);
-    f.mem(I64Load, 0); f.tee(entry); f.op(I32WrapI64); pc(); f.op(I32Eq);
-    f.get(entry); f.i64(32); f.op(I64ShrU); f.op(I64Eqz); f.op(I32Eqz); f.op(I32And);
+    find(f, pc, entry);
     f.op(If); c.u8(0x40);
     for (unsigned i = 0; i < f.params(); i++) f.get(i);
-    enterWay(f, type, [&] { f.get(entry); f.i64(32); f.op(I64ShrU); f.op(I32WrapI64); });
+    enterWay(f, type, [&] { f.get(entry); f.i64(32); f.op(I64ShrU); f.op(I32WrapI64); }, how);
+    if (how == CallIndirect) f.op(Return);
     f.op(End);
     f.op(End);
     f.spillInts();
@@ -888,7 +1067,7 @@ std::vector<uint8_t> Module::finish() {
     std::vector<Body> all(1);
     {
         Code c;
-        lookup(c, opt.is64, inner);
+        lookup(c, opt.is64, inner, ReturnCallIndirect);
         all[0].code = c;
     }
     std::map<uint32_t, uint32_t> number; // ordinal -> function
@@ -902,12 +1081,30 @@ std::vector<uint8_t> Module::finish() {
         const uint32_t v = (number[ways[to].ordinal] - 1) | ways[to].block << kSlotBits;
         for (int i = 0; i < 4; i++) out.u8(uint8_t(v >> 8 * i));
     }
+    const uint32_t through = uint32_t(all.size());
+    {
+        Code c;
+        lookup(c, opt.is64, inner, CallIndirect);
+        all.emplace_back().code = c;
+    }
     { // the way in from JavaScript
         Code c;
         Frame f{c, opt.is64};
-        c.uleb(0);
+        c.uleb(1); c.uleb(1); c.u8(I64);
+        f.op(Loop); c.u8(0x40);
+        f.state(); f.i32(0); f.mem(I32Store, EXTRA(depth));
         f.loadInts();
-        enterWay(f, inner, [&] { f.get(0); });
+        enterWay(f, inner, [&] { f.get(0); }, CallIndirect);
+        // A return that no caller waited for comes back here, for example after a system call. Go on when its target is known.
+        f.state(); f.mem(I32Load, EXTRA(reason)); f.state(); f.mem(I32Load, EXTRA(poll)); f.op(I32Or); f.op(I32Eqz);
+        f.op(If); c.u8(0x40);
+        find(f, [&] { f.state(); f.mem(I32Load, offsetof(State, rip)); }, 1);
+        f.op(If); c.u8(0x40);
+        f.get(1); f.i64(32); f.op(I64ShrU); f.op(I32WrapI64); f.set(0);
+        f.op(Br); c.uleb(2);
+        f.op(End);
+        f.op(End);
+        f.op(End);
         f.op(End);
         Body b;
         b.code = c;
@@ -936,6 +1133,7 @@ std::vector<uint8_t> Module::finish() {
     s.uleb(all.size());
     s.uleb(indirect);
     for (size_t i = 0; i < made; i++) s.uleb(inner);
+    s.uleb(indirect);
     s.uleb(enter);
     out.section(3, s);
     if (counts) {
@@ -957,13 +1155,14 @@ std::vector<uint8_t> Module::finish() {
     for (auto &b : all) {
         for (auto &r : b.relocs) {
             const auto put = [&](size_t at, int64_t v, int n) { for (int i = 0; i < n; i++, v >>= 7) b.code[at + i] = uint8_t((v & 127) | (i < n - 1 ? 128 : 0)); };
-            if (r.kind != Reloc::Jump) { put(r.at, r.kind == Reloc::Import ? r.id : first + r.id, 5); continue; }
+            if (r.kind != Reloc::Jump) { put(r.at, r.kind == Reloc::Import ? r.id : first + (r.id == kThrough ? through : r.id), 5); continue; }
             const auto it = ways.find(pcs[r.id - 1]);
             const bool here = it != ways.end(), wide = opt.is64 && !here;
             b.code[r.at] = wide ? I64Const : I32Const;
             put(r.at + 1, here ? it->second.block : wide ? int64_t(pcs[r.id - 1]) : int32_t(pcs[r.id - 1]), wide ? 10 : 5);
             if (opt.is64 && here) for (int i = 6; i < 11; i++) b.code[r.at + i] = Nop;
-            put(r.at + Code::jumpSize(opt.is64) + 1, first + (here ? number[it->second.ordinal] : 0), 5);
+            const size_t how = r.at + Code::jumpSize(opt.is64);
+            put(how + 1, first + (here ? number[it->second.ordinal] : b.code[how] == Call ? through : 0), 5);
         }
         s.uleb(b.code.size());
         s.append(b.code);

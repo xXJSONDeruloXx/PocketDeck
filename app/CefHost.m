@@ -28,9 +28,9 @@ static CefScreen *screen;
 static NSString *steam_dir;
 static bool on_chip;  // the graphics chip paints the pages; Documents/cefsoft.txt leaves it to the processor
 void metal_fix(NSString *angle_shaders);
-extern NSString *own_folder(void), *valve_folder;
+extern NSString *own_folder(void), *own_library(NSString *name), *valve_folder;
 extern int (*valve_program(const char *name))(int, char **);
-extern void *valve_load(const char *name);
+extern void *valve_symbol(const char *library, const char *name);
 extern const char *valve_ready(const char *name);
 extern void valve_works(void);
 static _Atomic bool drawn;
@@ -139,6 +139,7 @@ static void first_picture(Page *p) {
     drawn = true;
     valve_works();
 }
+void steam_page_seen(void) { if (!drawn) { drawn = true; valve_works(); } }  // main thread, from WebHost.m
 // CEF owns the buffer only for this callback. Keep one unpublished copy
 // per layer. A later paint can patch that copy until the main queue takes
 // ownership. A published image is never written to again.
@@ -466,19 +467,26 @@ extern void gamescope_wants(NSData *json), gamescope_keep(NSData *json), volume_
 static NSString *(*own_games_wanted)(void);  // OwnGames.m, in the program itself
 static void (*own_games_done)(NSData *);
 static cef_frame_t *steam_frame;
+extern void web_host_run(const char *script), web_host_start(UIView *in, NSString *folder), web_host_type(int vk, const char *name, const char *text), web_host_over(bool on);  // WebHost.m
+// Development only so far: Steam's pages in WebKit, without Valve's helper and its Chromium
+static bool in_webkit(void) { return getenv("STEAM_WEB"); }
 void steam_page_run(const char *script) {
+    if (in_webkit()) { web_host_run(script); return; }
     if (!steam_frame) return;
     cef_string_utf8_t code = {.str = (char *)script, .length = strlen(script)}, name = {0};
     steam_frame->execute_java_script(steam_frame, (cef_string_t *)&code, (cef_string_t *)&name, 0);
 }
 static cef_load_handler_t *(CEF_CALLBACK *their_load)(cef_client_t *);
 static void(CEF_CALLBACK *their_load_start)(cef_load_handler_t *, cef_browser_t *, cef_frame_t *, cef_transition_type_t);
+NSString *steam_page_script(void) {
+    return [NSString stringWithFormat:@"{const TOOLS=%@,SCREEN=%@,OWN=%@;%@}", steam_play_tools(), gamescope_screen(), own_games_wanted ? own_games_wanted() : @"{}", @(steam_play_js)];
+}
 static void CEF_CALLBACK my_load_start(cef_load_handler_t *self, cef_browser_t *b, cef_frame_t *f, cef_transition_type_t how) {
     // Valve builds Chromium with UTF-8 strings, unlike the headers here.
     static const char ours[] = "https://steamloopback.host/";
     cef_string_utf8_t *at = f->is_main(f) ? (cef_string_utf8_t *)f->get_url(f) : NULL;
     if (at && at->length >= sizeof ours - 1 && !memcmp(at->str, ours, sizeof ours - 1)) {
-        NSData *js = [[NSString stringWithFormat:@"{const TOOLS=%@,SCREEN=%@,OWN=%@;%@}", steam_play_tools(), gamescope_screen(), own_games_wanted ? own_games_wanted() : @"{}", @(steam_play_js)] dataUsingEncoding:NSUTF8StringEncoding];
+        NSData *js = [steam_page_script() dataUsingEncoding:NSUTF8StringEncoding];
         cef_string_utf8_t code = {.str = (char *)js.bytes, .length = js.length}, name = {0};
         f->execute_java_script(f, (cef_string_t *)&code, (cef_string_t *)&name, 0);
         RELEASE(steam_frame);
@@ -493,28 +501,32 @@ static void CEF_CALLBACK my_load_start(cef_load_handler_t *self, cef_browser_t *
 extern void controls_composition(int state), controls_keyboard(bool open);  // Controls.m
 static cef_display_handler_t *(CEF_CALLBACK *their_display)(cef_client_t *);
 static int(CEF_CALLBACK *their_console)(cef_display_handler_t *, cef_browser_t *, cef_log_severity_t, const cef_string_t *, const cef_string_t *, int);
-static int CEF_CALLBACK my_console(cef_display_handler_t *self, cef_browser_t *b, cef_log_severity_t level, const cef_string_t *message, const cef_string_t *file, int line) {
+bool steam_page_said(const char *text, size_t length) {
     static const char ours[] = "composition ", keyboard[] = "keyboard ";
-    const cef_string_utf8_t *m = (const cef_string_utf8_t *)message;
-    if (m && m->length == sizeof ours && !memcmp(m->str, ours, sizeof ours - 1)) {
-        int state = m->str[sizeof ours - 1] - '0';
+    if (length == sizeof ours && !memcmp(text, ours, sizeof ours - 1)) {
+        int state = text[sizeof ours - 1] - '0';
         dispatch_async(dispatch_get_main_queue(), ^{ controls_composition(state); });
-        return 1;
+        return true;
     }
     const struct { const char *name; void (*to)(NSData *); } said[] = {{"gamescope ", gamescope_wants}, {"gamescope-kept ", gamescope_keep}, {"own-game ", own_games_done}, {"volume ", volume_wants}};
-    for (int i = 0; m && i < sizeof said / sizeof *said; i++) {
+    for (int i = 0; i < sizeof said / sizeof *said; i++) {
         size_t n = strlen(said[i].name);
-        if (m->length <= n || memcmp(m->str, said[i].name, n)) continue;
-        NSData *json = [NSData dataWithBytes:m->str + n length:m->length - n];
+        if (length <= n || memcmp(text, said[i].name, n)) continue;
+        NSData *json = [NSData dataWithBytes:text + n length:length - n];
         void (*to)(NSData *) = said[i].to;
         if (to) dispatch_async(dispatch_get_main_queue(), ^{ to(json); });
-        return 1;
+        return true;
     }
-    if (m && m->length == sizeof keyboard && !memcmp(m->str, keyboard, sizeof keyboard - 1)) {
-        bool open = m->str[sizeof keyboard - 1] == '1';
+    if (length == sizeof keyboard && !memcmp(text, keyboard, sizeof keyboard - 1)) {
+        bool open = text[sizeof keyboard - 1] == '1';
         dispatch_async(dispatch_get_main_queue(), ^{ controls_keyboard(open); });
-        return 1;
+        return true;
     }
+    return false;
+}
+static int CEF_CALLBACK my_console(cef_display_handler_t *self, cef_browser_t *b, cef_log_severity_t level, const cef_string_t *message, const cef_string_t *file, int line) {
+    const cef_string_utf8_t *m = (const cef_string_utf8_t *)message;
+    if (m && steam_page_said(m->str, m->length)) return 1;
     return their_console ? their_console(self, b, level, message, file, line) : 0;
 }
 static cef_display_handler_t *CEF_CALLBACK my_display(cef_client_t *c) {
@@ -626,9 +638,8 @@ static void steam_rests(void) {
 }
 static void size_connection_list(void) {
     enum { MANY = 32 };
-    void *lib = valve_load("steamclient.dylib");
-    int (*open)(void) = dlsym(lib, "Steam_CreateSteamPipe"), all[MANY], n = 0;
-    bool (*close)(int) = dlsym(lib, "Steam_BReleaseSteamPipe");
+    int (*open)(void) = valve_symbol("steamclient.dylib", "Steam_CreateSteamPipe"), all[MANY], n = 0;
+    bool (*close)(int) = valve_symbol("steamclient.dylib", "Steam_BReleaseSteamPipe");
     for (int i = 0; open && close && !n && i < 500; i++) {
         if (i) usleep(20000);  // Steam did not listen yet
         must_wait = true;
@@ -643,10 +654,17 @@ static void size_connection_list(void) {
 static NSString *helper_app;
 static int (*helper_main)(int, char **);
 bool cef_host_load(void) {
+    if (in_webkit()) {
+        own_games_wanted = dlsym(RTLD_MAIN_ONLY, "own_games_wanted");
+        own_games_done = dlsym(RTLD_MAIN_ONLY, "own_games_done");
+        return true;
+    }
     NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0], *app = helper_app = lay_out();
     on_chip = access([documents stringByAppendingPathComponent:@"cefsoft.txt"].fileSystemRepresentation, F_OK) != 0;
+#ifndef PUBLIC_ONLY  // which has no Chromium
     if (on_chip) metal_fix([own_folder() stringByAppendingPathComponent:@"angle.metal"]);
-    void *shim = dlopen([own_folder() stringByAppendingPathComponent:@"libMacShim.dylib"].fileSystemRepresentation, RTLD_NOW);
+#endif
+    void *shim = dlopen(own_library(@"libMacShim").fileSystemRepresentation, RTLD_NOW);
     own_games_wanted = dlsym(RTLD_MAIN_ONLY, "own_games_wanted");
     own_games_done = dlsym(RTLD_MAIN_ONLY, "own_games_done");
     *(const char **)dlsym(shim, "helper_path") = strdup([app stringByAppendingPathComponent:@"Contents/MacOS/Steam Helper"].fileSystemRepresentation);
@@ -662,6 +680,7 @@ bool cef_host_load(void) {
     return helper_main;
 }
 static void start_helper(char *const argv[]) {
+    if (in_webkit()) { web_host_start(screen, steam_dir); return; }
     static int started;
     if (started++) { probe_log("helper: asked to start again"); return; }
     NSMutableArray<NSString *> *args = [NSMutableArray new];
@@ -741,6 +760,7 @@ static void start_helper(char *const argv[]) {
 // Any thread: a key (Windows' number and the web's name for it) or text, typed into the page in front. As Chromium's own tools type, since what CEF has
 // for it on a Mac makes AppKit's events.
 void cef_host_type(int vk, const char *name, const char *text) {
+    if (in_webkit()) { web_host_type(vk, name, text); return; }
     NSString *t = text ? @(text) : nil, *key = name ? @(name) : t;
     dispatch_async(dispatch_get_main_queue(), ^{
         static int number = 1 << 20;
@@ -787,6 +807,7 @@ void cef_host_compose(int state) {
     UIView *in = screen.superview;
     UIWindow *w = in.window;
     bool over = state == 1 || state == 2 || state == 4;
+    if (in_webkit()) web_host_over(over);
     if (!around) around = in.backgroundColor ?: UIColor.blackColor;
     for (UIView *v in in.subviews) if (v != screen) v.hidden = over;
     in.backgroundColor = over ? UIColor.clearColor : around;
@@ -810,7 +831,7 @@ void cef_host_fit(void) {
     if (!CGPointEqualToPoint(screen.center, center)) screen.center = center;
 }
 void cef_host_start(void) {
-    void *shim = dlopen([own_folder() stringByAppendingPathComponent:@"libMacShim.dylib"].fileSystemRepresentation, RTLD_NOW);
+    void *shim = dlopen(own_library(@"libMacShim").fileSystemRepresentation, RTLD_NOW);
     *(void (**)(char *const *))dlsym(shim, "helper_start") = start_helper;
     *(int *)dlsym(shim, "screen_wide") = page_wide; *(int *)dlsym(shim, "screen_tall") = page_tall;
 }

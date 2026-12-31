@@ -150,7 +150,7 @@ index 050206a..89559e9 100644
  
     nir_def *resource_addr = load_resource_addr(b, 1, 64, deref, offs, ctx);
  
-@@ -549,7 +551,11 @@ lower_tex(nir_builder *b, nir_tex_instr *tex,
+@@ -549,7 +551,14 @@ lower_tex(nir_builder *b, nir_tex_instr *tex,
  
     {
        unsigned offs =
@@ -158,6 +158,9 @@ index 050206a..89559e9 100644
 +         tex->is_array
 +            ? offsetof(struct kk_sampled_image_descriptor,
 +                       image_gpu_resource_id)
++         : tex->sampler_dim == GLSL_SAMPLER_DIM_BUF /* write_buffer_view_desc */
++            ? offsetof(struct kk_storage_image_descriptor,
++                       flat_gpu_resource_id)
 +            : offsetof(struct kk_sampled_image_descriptor,
 +                       flat_gpu_resource_id);
  

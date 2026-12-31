@@ -26,6 +26,17 @@ static void *system_function(const char *name) {
     return dlsym(library, name);
 }
 #define REAL(name) ({ static __typeof__(&name) f; if (!f) f = (__typeof__(&name))system_function(#name); f; })
+#ifdef PUBLIC_ONLY  // fexwasm/wine/public.m
+extern const char *placed(const char *path, char *whole);
+extern uint64_t socket_number(int fd, bool fresh);
+#define WHOLE(path) placed(path, (char[PATH_MAX]){0})
+#define MACH(name) REAL(vm_##name)
+#define OURS __attribute__((visibility("hidden")))
+#else
+#define MACH(name) REAL(mach_vm_##name)
+#define OURS
+#define WHOLE(path) (path)
+#endif
 static bool unclean;  // something is left that the next program could not live with
 static bool started;
 
@@ -138,25 +149,25 @@ int munmap(void *at, size_t size) {
 }
 #define AND_MARK(call, at, size) kern_return_t bad = call; if (!bad) mark(*(at), size, WINE); return bad
 kern_return_t vm_allocate(vm_map_t task, vm_address_t *at, vm_size_t size, int flags) { AND_MARK(REAL(vm_allocate)(task, at, size, flags), at, size); }
-kern_return_t mach_vm_allocate(vm_map_t task, mach_vm_address_t *at, mach_vm_size_t size, int flags);
-kern_return_t mach_vm_allocate(vm_map_t task, mach_vm_address_t *at, mach_vm_size_t size, int flags) { AND_MARK(REAL(mach_vm_allocate)(task, at, size, flags), at, size); }
+OURS kern_return_t mach_vm_allocate(vm_map_t task, mach_vm_address_t *at, mach_vm_size_t size, int flags);
+kern_return_t mach_vm_allocate(vm_map_t task, mach_vm_address_t *at, mach_vm_size_t size, int flags) { AND_MARK(MACH(allocate)(task, at, size, flags), at, size); }
 kern_return_t vm_map(vm_map_t task, vm_address_t *at, vm_size_t size, vm_address_t mask, int flags, mem_entry_name_port_t object, vm_offset_t offset, boolean_t copy, vm_prot_t now, vm_prot_t most, vm_inherit_t inherit) {
     AND_MARK(REAL(vm_map)(task, at, size, mask, flags, object, offset, copy, now, most, inherit), at, size);
 }
-kern_return_t mach_vm_map(vm_map_t task, mach_vm_address_t *at, mach_vm_size_t size, mach_vm_offset_t mask, int flags, mem_entry_name_port_t object, memory_object_offset_t offset, boolean_t copy, vm_prot_t now, vm_prot_t most, vm_inherit_t inherit);
+OURS kern_return_t mach_vm_map(vm_map_t task, mach_vm_address_t *at, mach_vm_size_t size, mach_vm_offset_t mask, int flags, mem_entry_name_port_t object, memory_object_offset_t offset, boolean_t copy, vm_prot_t now, vm_prot_t most, vm_inherit_t inherit);
 kern_return_t mach_vm_map(vm_map_t task, mach_vm_address_t *at, mach_vm_size_t size, mach_vm_offset_t mask, int flags, mem_entry_name_port_t object, memory_object_offset_t offset, boolean_t copy, vm_prot_t now, vm_prot_t most, vm_inherit_t inherit) {
-    AND_MARK(REAL(mach_vm_map)(task, at, size, mask, flags_there(*at, size, flags), object, offset, copy, now, most, inherit), at, size);
+    AND_MARK(MACH(map)(task, at, size, mask, flags_there(*at, size, flags), object, offset, copy, now, most, inherit), at, size);
 }
 kern_return_t vm_remap(vm_map_t task, vm_address_t *at, vm_size_t size, vm_address_t mask, int flags, vm_map_t from, vm_address_t source, boolean_t copy, vm_prot_t *now, vm_prot_t *most, vm_inherit_t inherit) {
     AND_MARK(REAL(vm_remap)(task, at, size, mask, flags, from, source, copy, now, most, inherit), at, size);
 }
-kern_return_t mach_vm_remap(vm_map_t task, mach_vm_address_t *at, mach_vm_size_t size, mach_vm_offset_t mask, int flags, vm_map_t from, mach_vm_address_t source, boolean_t copy, vm_prot_t *now, vm_prot_t *most, vm_inherit_t inherit);
+OURS kern_return_t mach_vm_remap(vm_map_t task, mach_vm_address_t *at, mach_vm_size_t size, mach_vm_offset_t mask, int flags, vm_map_t from, mach_vm_address_t source, boolean_t copy, vm_prot_t *now, vm_prot_t *most, vm_inherit_t inherit);
 kern_return_t mach_vm_remap(vm_map_t task, mach_vm_address_t *at, mach_vm_size_t size, mach_vm_offset_t mask, int flags, vm_map_t from, mach_vm_address_t source, boolean_t copy, vm_prot_t *now, vm_prot_t *most, vm_inherit_t inherit) {
-    AND_MARK(REAL(mach_vm_remap)(task, at, size, mask, flags, from, source, copy, now, most, inherit), at, size);
+    AND_MARK(MACH(remap)(task, at, size, mask, flags, from, source, copy, now, most, inherit), at, size);
 }
 kern_return_t vm_deallocate(vm_map_t task, vm_address_t at, vm_size_t size) { mark(at, size, false); return touches_lent(at, size) ? give_back(at, size) : REAL(vm_deallocate)(task, at, size); }
-kern_return_t mach_vm_deallocate(vm_map_t task, mach_vm_address_t at, mach_vm_size_t size);
-kern_return_t mach_vm_deallocate(vm_map_t task, mach_vm_address_t at, mach_vm_size_t size) { mark(at, size, false); return touches_lent(at, size) ? give_back(at, size) : REAL(mach_vm_deallocate)(task, at, size); }
+OURS kern_return_t mach_vm_deallocate(vm_map_t task, mach_vm_address_t at, mach_vm_size_t size);
+kern_return_t mach_vm_deallocate(vm_map_t task, mach_vm_address_t at, mach_vm_size_t size) { mark(at, size, false); return touches_lent(at, size) ? give_back(at, size) : MACH(deallocate)(task, at, size); }
 // A place that was given back where it does not show here belongs to somebody else by now: the system's malloc says so in the kind of the memory.
 static bool somebody_elses(int kind) { return (kind >= 2 && kind <= 12) || kind == VM_MEMORY_STACK; }
 static void check_places(void) {
@@ -266,18 +277,24 @@ static size_t drop_heap(void) {
 // Files. Only what Wine opens; whoever closes one, its number may be somebody else's from then on. So Wine closes nothing else: it could be Steam's.
 enum { FILES = 10240 };
 static uint64_t file[FILES];  // the system's number for the file itself: some are closed where it does not show here, and then somebody else has theirs
+#ifndef PUBLIC_ONLY
 extern int proc_pidfdinfo(int pid, int fd, int what, void *to, int size);
-static uint64_t file_number(int fd) {
-    struct stat s;
+static uint64_t socket_number(int fd, bool fresh) {
     char about[1024];
+    return proc_pidfdinfo(getpid(), fd, 3, about, sizeof about) >= 168 ? *(uint64_t *)(about + 160) : 0;  // PROC_PIDFDSOCKETINFO: soi_so
+}
+#endif
+static uint64_t number(int fd, bool fresh) {
+    struct stat s;
     if (fstat(fd, &s)) return 0;
-    if (S_ISSOCK(s.st_mode)) return proc_pidfdinfo(getpid(), fd, 3, about, sizeof about) >= 168 ? *(uint64_t *)(about + 160) : 0;  // PROC_PIDFDSOCKETINFO: soi_so
+    if (S_ISSOCK(s.st_mode)) return socket_number(fd, fresh);
     return s.st_ino ^ (uint64_t)s.st_dev << 40 ^ (uint64_t)s.st_mode << 24;
 }
-static int opened(int fd, bool ours) { if (fd >= 0 && fd < FILES) file[fd] = ours ? file_number(fd) ?: 1 : 0; return fd; }  // 1: a file that has no number
+static uint64_t file_number(int fd) { return number(fd, false); }
+static int opened(int fd, bool ours) { if (fd >= 0 && fd < FILES) file[fd] = ours ? number(fd, true) ?: 1 : 0; return fd; }  // 1: a file that has no number
 #define CLOSED(fd) opened(fd, false)
-int open(const char *path, int flags, ...) { va_list l; va_start(l, flags); int mode = flags & O_CREAT ? va_arg(l, int) : 0; va_end(l); return opened(REAL(open)(path, flags, mode), WINE); }
-int openat(int at, const char *path, int flags, ...) { va_list l; va_start(l, flags); int mode = flags & O_CREAT ? va_arg(l, int) : 0; va_end(l); return opened(REAL(openat)(at, path, flags, mode), WINE); }
+int open(const char *path, int flags, ...) { va_list l; va_start(l, flags); int mode = flags & O_CREAT ? va_arg(l, int) : 0; va_end(l); return opened(REAL(open)(WHOLE(path), flags, mode), WINE); }
+int openat(int at, const char *path, int flags, ...) { va_list l; va_start(l, flags); int mode = flags & O_CREAT ? va_arg(l, int) : 0; va_end(l); return opened(REAL(openat)(at, at == AT_FDCWD ? WHOLE(path) : path, flags, mode), WINE); }
 int mkstemp(char *path) { return opened(REAL(mkstemp)(path), WINE); }
 int socket(int domain, int type, int protocol) { return opened(REAL(socket)(domain, type, protocol), WINE); }
 int accept(int fd, struct sockaddr *from, socklen_t *size) { return opened(REAL(accept)(fd, from, size), WINE); }
@@ -318,7 +335,7 @@ enum { STREAMS = 64 };
 static FILE *stream[STREAMS];  // Wine's; what it still has open is closed as a stream, not as a file
 static void swap_stream(FILE *from, FILE *to) { for (int i = 0; i < STREAMS; i++) if (__sync_bool_compare_and_swap(&stream[i], from, to)) return; }
 FILE *fopen(const char *path, const char *how) {
-    FILE *f = REAL(fopen)(path, how);
+    FILE *f = REAL(fopen)(WHOLE(path), how);
     if (f) { CLOSED(fileno(f)); if (WINE) swap_stream(NULL, f); }
     return f;
 }
@@ -508,6 +525,51 @@ static bool threads_left(bool helpers_too, int patience) {  // some helpers star
     }
 }
 
+// The threads that DXMT has inside this library (Direct3D 9) wait in the system's C++ library and end with their device, which a program that is closed never
+// gives back. So these two of its functions are ours. A thread without a TEB is not one of the program's.
+extern void *NtCurrentTeb(void);
+static bool cpp_thread(void) {
+    if (!started || !pthread_getspecific(living)) return false;
+    if (!NtCurrentTeb()) session_helper();
+    return true;
+}
+static void *cpp_function(const char *name) {
+    static void *library;
+    if (!library) library = dlopen("/usr/lib/libc++.1.dylib", RTLD_LAZY);
+    return dlsym(library, name);
+}
+OURS void cpp_wait(pthread_cond_t *cond, pthread_mutex_t **held) __asm__("__ZNSt3__118condition_variable4waitERNS_11unique_lockINS_5mutexEEE");
+void cpp_wait(pthread_cond_t *cond, pthread_mutex_t **held) {
+    if (cpp_thread()) session_wait(cond, *held); else pthread_cond_wait(cond, *held);
+}
+static const volatile void *values[WAITS];
+OURS void cpp_wait_value(const volatile void *at, long long was) __asm__("__ZNSt3__120__libcpp_atomic_waitEPVKvx");
+void cpp_wait_value(const volatile void *at, long long was) {
+    static void (*real)(const volatile void *, long long);
+    if (!real) real = cpp_function("_ZNSt3__120__libcpp_atomic_waitEPVKvx");
+    if (!cpp_thread()) { real(at, was); return; }
+    int i = 0;
+    pthread_mutex_lock(&lock);
+    while (i < WAITS && values[i]) i++;
+    if (i < WAITS && !over) values[i] = at;
+    bool leave = over;
+    pthread_mutex_unlock(&lock);
+    if (!leave) {
+        real(at, was);
+        pthread_mutex_lock(&lock);
+        if (i < WAITS) values[i] = NULL;
+        leave = over;
+        pthread_mutex_unlock(&lock);
+    }
+    if (leave) pthread_exit(NULL);
+}
+static void wake_values(void) {
+    void (*all)(const volatile void *) = cpp_function("_ZNSt3__123__cxx_atomic_notify_allEPVKv");
+    pthread_mutex_lock(&lock);  // one that is woken takes its place out before the memory can go
+    for (int i = 0; i < WAITS; i++) if (values[i]) all(values[i]);
+    pthread_mutex_unlock(&lock);
+}
+
 // Thread keys: a process has only 512.
 enum { KEYS = 512 };
 static volatile bool key[KEYS];
@@ -618,10 +680,11 @@ static int files_before;
 static int standard[3];
 static void put_back_standard(void) { for (int i = 0; i < 3; i++) if (standard[i] >= 0) { REAL(dup2)(standard[i], i); REAL(close)(standard[i]); } }
 __attribute__((visibility("default"))) bool windows_can_start(void) { return !unclean; }
-// Direct3D's and OpenGL's pictures, and those of plain windows such as a game's launcher
+// Direct3D's and OpenGL's pictures, Vulkan's (and with them Direct3D 12's), and those of plain windows such as a game's launcher
 extern uint64_t madeira_frame_count(void);
 extern unsigned long long winios_surface_present_count(void);
-__attribute__((visibility("default"))) uint64_t windows_pictures(void) { return madeira_frame_count() + winios_surface_present_count(); }
+extern uint64_t vulkan_pictures(void);
+__attribute__((visibility("default"))) uint64_t windows_pictures(void) { return madeira_frame_count() + winios_surface_present_count() + vulkan_pictures(); }
 bool session_begin(NSString *folder) {
     if (!started) {
         if (pthread_key_create(&living, leaving)) return false;
@@ -648,6 +711,7 @@ void session_abort_start(void) {
     drop_heap();
 }
 extern void thread_where(const char *what, unsigned id, mach_port_t port);  // Killed.m
+__attribute__((weak)) void d3d9_native_forget(void) {}  // changes.py
 static void name_threads(const char *what) {
     pthread_mutex_lock(&lock);
     for (int i = 0; i < THREADS; i++) {
@@ -655,7 +719,7 @@ static void name_threads(const char *what) {
         if (!threads[i]) continue;
         pthread_getname_np(threads[i], name, sizeof name);
         note("windows: thread %x (%s) %s", pthread_mach_thread_np(threads[i]), name, what);
-        if (!*name) thread_where(what, pthread_mach_thread_np(threads[i]), pthread_mach_thread_np(threads[i]));
+        thread_where(what, pthread_mach_thread_np(threads[i]), pthread_mach_thread_np(threads[i]));
     }
     pthread_mutex_unlock(&lock);
 }
@@ -678,6 +742,7 @@ void session_end(void (*signals)(void)) {
     pthread_cond_broadcast(&wake);
     pthread_mutex_unlock(&lock);
     wake_waits();
+    wake_values();
     task_set_exception_ports(mach_task_self(), EXC_MASK_BAD_ACCESS | EXC_MASK_BAD_INSTRUCTION | EXC_MASK_BREAKPOINT, MACH_PORT_NULL, EXCEPTION_DEFAULT, THREAD_STATE_NONE);
     ios_end_exception_port();
     left = threads_left(true, 5000);
@@ -685,10 +750,19 @@ void session_end(void (*signals)(void)) {
     put_back_standard();
     if (left) { unclean = true; name_threads("did not end"); return; }
     ios_pool_end_session();
+    d3d9_native_forget();
     bool (*pages)(void) = dlsym(RTLD_SELF, "fexwasm_stop");  // fexwasm/wine/host.mm
     // A timed-out main queue block can still close channels and unmap memory.
     if (pages && !pages()) { unclean = true; return; }
-    int metal = vulkan_end() + release_objects(), files = close_files();
+    int metal = vulkan_end();
+    if (metal < 0) {
+        // A device can still reference objects and mappings owned by this session.
+        unclean = true;
+        note("windows: Vulkan shutdown incomplete; the app has to be started again");
+        return;
+    }
+    metal += release_objects();
+    int files = close_files();
     if (unclean) { note("windows: incomplete address tracking"); return; }
     uint64_t freed = free_places();
     if (unclean) { note("windows: address cleanup incomplete"); return; }

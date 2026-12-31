@@ -12,16 +12,26 @@ uint8_t *Native::into(uint32_t unit) {
     told(unit); // the guest wrote there
     if (state[unit] == Known && !pinned(unit) && !seconds[unit] && !single[unit] && hooks.second) {
         single[unit] = !(seconds[unit] = hooks.second(unit, nullptr));
-        if (seconds[unit]) {
+        if (seconds[unit] && age[unit] != Absent) {
+            // A move released the old alias, not its queue entry. Reuse
+            // that entry instead of evicting the alias we just obtained.
+            age[unit] = Reused;
+        } else if (seconds[unit]) {
             for (; recent.size() >= kSeconds; recent.pop_front()) { // iOS counts such memory twice
                 const uint32_t old = recent.front();
+                if (seconds[old] && age[old] == Reused) {
+                    age[old] = Queued;
+                    recent.push_back(old);
+                    continue;
+                }
+                age[old] = Absent;
                 if (!seconds[old]) continue;
-                if (again[old]) { again[old] = false; recent.push_back(old); continue; }
                 seconds[old] = hooks.second(old, seconds[old]);
             }
             recent.push_back(unit);
+            age[unit] = Queued;
         }
-    } else again[unit] = true;
+    } else if (seconds[unit]) age[unit] = Reused;
     if (seconds[unit]) return seconds[unit];
     if (!static_cast<Sync<Native> *>(this)->touchLocked(unit)) return nullptr;
     if (hooks.changing) hooks.changing(unit);
@@ -53,8 +63,9 @@ uint32_t Native::fresh(uint8_t *out, uint32_t room, bool &more) {
     }
     lastTouched = all.work.touched;
     while (!pending.empty()) {
-        if (length + kMaxChunk > room) { more = true; break; }
         const uint32_t unit = pending.back();
+        // Only a live mapping needs room in the next batch.
+        if (length + kMaxChunk > room && state[unit] == Fresh) { more = true; break; }
         pending.pop_back();
         if (state[unit] != Fresh) continue;
         if (uint32_t s = all.slotOf[unit]) all.release(s - 1);
@@ -75,6 +86,8 @@ bool Runtime::fault(uint32_t address) {
     if (unit >= kGuestUnits) return false;
     Guard<Native> g(sync);
     if (sync.state[unit] != Native::Known) return false;
+    // Reserve the faulting page before speculation can take the last slot.
+    if (!sync.touchLocked(unit)) return false;
     // A fault takes as long as comparing 60 units. One that follows another is probably a long copy: open more each time.
     auto *s = std::find_if(std::begin(sync.streams), std::end(sync.streams), [&](auto &x) { return x.units && x.next == unit; });
     if (s == std::end(sync.streams)) {
@@ -83,7 +96,7 @@ bool Runtime::fault(uint32_t address) {
     } else s->units = std::min(s->units * 2, 64u);
     s->next = unit + s->units;
     for (uint32_t u = unit + 1; u < s->next && u < kGuestUnits; u++) if (sync.state[u] == Native::Known && !sync.slotOf[u] && !sync.touchLocked(u)) break;
-    return sync.touchLocked(unit);
+    return true;
 }
 void Runtime::access(uint32_t unit, bool readable) {
     Guard<Native> g(sync);
@@ -134,9 +147,23 @@ void Link::sendEmpty(uint32_t kind) {
     m.changes = m.ticket = m.after = m.extra = 0;
     send(kind);
 }
+bool Link::arrived() {
+    const uint8_t *at = channel + kHalf;
+    const Message m = in();
+    if (checksumWords(at, 15, kLarge) == m.check) return true;
+    uint32_t h = 0;
+    if (m.changes || !(m.kind == Install || m.kind == Forget || m.kind == Part || m.kind == Query)) {
+        if (m.changes > kOnce) return false;
+        h = checksum(at + 64, kState, h);
+        if (m.changes) h = checksum(at + kBody, m.changes, h);
+        h = checksumWords(at + 64 + kState, kExtraSize / 4, h);
+    }
+    return checksumWords(at, 15, h) == m.check;
+}
 void Link::receive() {
     auto &memory = runtime.memory();
     for (uint32_t spins = 0; __atomic_load_n(&in().sequence, __ATOMIC_ACQUIRE) != sequence; spins++) memory.hooks.pause(spins, index);
+    while (!arrived()) std::atomic_thread_fence(std::memory_order_acquire); // the rest of the write takes less than a microsecond
     answered = micros();
     const Message m = in();
     memory.apply(channel + kHalf + kBody, m.changes, m.ticket, m.after);

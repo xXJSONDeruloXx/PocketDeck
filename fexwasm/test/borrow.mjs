@@ -37,8 +37,8 @@ await run(0, memory, helpers, {
         }
     },
     write(view) {
-        if (view.length === 4) unit++;
-        else assert.equal(new Uint32Array(view.buffer)[7], 0);
+        unit++;
+        assert.equal(new Uint32Array(view.buffer)[7], 0);
     },
 });
 assert.equal(unit, 4);

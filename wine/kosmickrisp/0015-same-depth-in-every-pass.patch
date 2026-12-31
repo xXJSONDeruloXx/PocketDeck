@@ -1,0 +1,44 @@
+msl: passes that draw the same surface get the same depth
+
+Unreal Engine 4 draws masked materials twice, the second time only where the depth is equal.
+The position was not invariant for Metal, and the last step of its depth was in fast math.
+
+diff -ru a/src/compiler/nir/nir_lower_clip_halfz.c b/src/compiler/nir/nir_lower_clip_halfz.c
+--- a/src/compiler/nir/nir_lower_clip_halfz.c	2026-12-31 16:30:15.731038780 +0000
++++ b/src/compiler/nir/nir_lower_clip_halfz.c	2026-12-31 16:30:15.787082423 +0000
+@@ -85,7 +85,11 @@
+    nir_def *c = nir_load_clip_z_coeff(b);
+ 
+    /* Lerp. If c = 0, reduces to z. If c = 1/2, reduces to (z + w)/2 */
++   /* Exact, or passes that draw the same surface get different depths. */
++   uint32_t before = b->fp_math_ctrl;
++   b->fp_math_ctrl = nir_fp_no_fast_math;
+    nir_def *new_z = nir_ffma_weak(b, nir_fneg(b, z), c, nir_ffma_weak(b, w, c, z));
++   b->fp_math_ctrl = before;
+    nir_src_rewrite(&intr->src[0], nir_vector_insert_imm(b, pos, new_z, 2));
+    return true;
+ }
+diff -ru a/src/kosmickrisp/bridge/mtl_compiler.m b/src/kosmickrisp/bridge/mtl_compiler.m
+--- a/src/kosmickrisp/bridge/mtl_compiler.m	2026-12-31 16:30:15.731038780 +0000
++++ b/src/kosmickrisp/bridge/mtl_compiler.m	2026-12-31 16:30:15.787082423 +0000
+@@ -47,6 +47,7 @@
+       MTLCompileOptions *opts = [[MTLCompileOptions new] autorelease];
+       opts.languageVersion = (MTLLanguageVersion)msl_version;
+       opts.mathMode = (MTLMathMode)math_mode;
++      opts.preserveInvariance = YES;
+       opts.mathFloatingPointFunctions = (MTLMathFloatingPointFunctions)math_fp_fns;
+ 
+       MTL4LibraryDescriptor *desc = [[MTL4LibraryDescriptor new] autorelease];
+diff -ru a/src/kosmickrisp/compiler/msl_iomap.c b/src/kosmickrisp/compiler/msl_iomap.c
+--- a/src/kosmickrisp/compiler/msl_iomap.c	2026-12-31 16:30:15.731038780 +0000
++++ b/src/kosmickrisp/compiler/msl_iomap.c	2026-12-31 16:30:15.787082423 +0000
+@@ -131,6 +131,9 @@
+    } else {
+       P(ctx, "[[");
+       varying_slot_name(ctx, location, component);
++      if (location == VARYING_SLOT_POS &&
++          ctx->shader->info.stage == MESA_SHADER_VERTEX)
++         P(ctx, ", invariant");
+       P(ctx, "]]");
+    }
+ }

@@ -25,9 +25,20 @@ bool Emitter::vectorOps(Ref node, const IROp_Header *h) {
     auto fp = [&](uint32_t s, uint32_t d) { return two(w ? d : s); };
     // Puts lane 0 of the vector on the stack into the vector below it.
     auto lane0 = [&](unsigned n) { lane(n == 8 ? 33 : 31, 0); lane(n == 8 ? 34 : 32, 0); return finish(); };
+    auto bareDone = [&] { // the float on the stack goes into the first operand
+        if (reg == 16) { defBare(id, w, val(a(0))); return true; }
+        const auto x = held(w ? F64 : F32);
+        vec(a(0)); get(x); lane(w ? 34 : 32, 0);
+        return finish();
+    };
     auto scalar = [&](uint32_t s, uint32_t d, bool swapped = false) {
         vec(a(0)); vec(a(swapped)); vec(a(!swapped)); simd(w ? d : s);
         return lane0(size);
+    };
+    auto bareOp = [&](uint8_t d, uint8_t s) {
+        const auto x = bare(a(0), w), y = bare(a(1), w);
+        get(x); get(y); op(w ? d : s);
+        return bareDone();
     };
     auto mix = [&](OrderedNodeWrapper x, OrderedNodeWrapper y, const Lanes &s) { vec(x); vec(y); shuffle(s); return finish(); };
     auto half = [&](OrderedNodeWrapper v) { vec(v); vec(v); shuffle(lanes(8, [](unsigned) { return 1; })); };
@@ -79,7 +90,13 @@ bool Emitter::vectorOps(Ref node, const IROp_Header *h) {
     auto toFloat = [&](unsigned dest, unsigned src) { // integer on the stack
         op(dest == 8 ? (src == 8 ? F64ConvertI64S : F64ConvertI32S) : (src == 8 ? F32ConvertI64S : F32ConvertI32S));
     };
-    auto single = [&](unsigned n) { auto x = held(n == 8 ? F64 : F32); v128(0, 0); get(x); lane(n == 8 ? 34 : 32, 0); def(id, V128); return true; };
+    auto single = [&](unsigned n) {
+        const auto x = held(n == 8 ? F64 : F32);
+        v128(0, 0);
+        const Val zero{V128, held(V128)};
+        get(x); defBare(id, n == 8, zero);
+        return true;
+    };
 
     switch (h->Op) {
     case OP_VMOV: vec(a(0)); return finish();
@@ -266,6 +283,7 @@ bool Emitter::vectorOps(Ref node, const IROp_Header *h) {
     case OP_VDUPELEMENT: { const unsigned n = h->C<IROp_VDupElement>()->Index; return mix(a(0), a(0), lanes(size, [&](unsigned) { return n; })); }
     case OP_VINSELEMENT: {
         auto o = h->C<IROp_VInsElement>();
+        if (size >= 4 && reg == 16 && !o->DestIdx && !o->SrcIdx && val(o->SrcVector).wide == size) { get(val(o->SrcVector).bare); defBare(id, w, val(o->DestVector)); return true; }
         return mix(o->DestVector, o->SrcVector, lanes(size, [&](unsigned i) { return i == o->DestIdx ? 16 / size + o->SrcIdx : i; }));
     }
     case OP_VEXTR: {
@@ -323,19 +341,19 @@ bool Emitter::vectorOps(Ref node, const IROp_Header *h) {
     case OP_VFCMPGT: fcmpv(FloatCompareOp::LT, a(1), a(0)); return finish();
     case OP_VFCMPORD: fcmpv(FloatCompareOp::ORD, a(0), a(1)); return finish();
     case OP_VFCMPUNO: fcmpv(FloatCompareOp::UNO, a(0), a(1)); return finish();
-    case OP_VFADDSCALARINSERT: return scalar(228, 240);
-    case OP_VFSUBSCALARINSERT: return scalar(229, 241);
-    case OP_VFMULSCALARINSERT: return scalar(230, 242);
-    case OP_VFDIVSCALARINSERT: return scalar(231, 243);
+    case OP_VFADDSCALARINSERT: return bareOp(F64Add, F32Add);
+    case OP_VFSUBSCALARINSERT: return bareOp(F64Sub, F32Sub);
+    case OP_VFMULSCALARINSERT: return bareOp(F64Mul, F32Mul);
+    case OP_VFDIVSCALARINSERT: return bareOp(F64Div, F32Div);
     case OP_VFMINSCALARINSERT: return scalar(234, 246, true);
     case OP_VFMAXSCALARINSERT: return scalar(235, 247, true);
-    case OP_VFSQRTSCALARINSERT: vec(a(0)); vec(a(1)); simd(w ? 239 : 227); return lane0(size);
+    case OP_VFSQRTSCALARINSERT: get(bare(a(1), w)); op(w ? F64Sqrt : F32Sqrt); return bareDone();
     case OP_VFRSQRTSCALARINSERT: vec(a(0)); fconst(w, 1); simd(w ? 20 : 19); vec(a(1)); simd(w ? 239 : 227); simd(w ? 243 : 231); return lane0(size);
     case OP_VFRECPSCALARINSERT: vec(a(0)); fconst(w, 1); simd(w ? 20 : 19); vec(a(1)); simd(w ? 243 : 231); return lane0(size);
     case OP_VFCMPSCALARINSERT: vec(a(0)); fcmpv(h->C<IROp_VFCMPScalarInsert>()->Op, a(0), a(1)); return lane0(size);
     case OP_VFTOISCALARINSERT: vec(a(0)); vec(a(1)); roundVec(w, h->C<IROp_VFToIScalarInsert>()->Round); return lane0(size);
     // Conversions.
-    case OP_VFTOFSCALARINSERT: vec(a(0)); vec(a(1)); simd(w ? 95 : 94); return lane0(size);
+    case OP_VFTOFSCALARINSERT: get(bare(a(1), !w)); op(w ? F64Promote : F32Demote); return bareDone();
     case OP_VSTOFVECTORINSERT: {
         auto o = h->C<IROp_VSToFVectorInsert>();
         const unsigned src = OpSizeToSize(o->SrcElementSize);
@@ -347,8 +365,8 @@ bool Emitter::vectorOps(Ref node, const IROp_Header *h) {
     case OP_VSTOFGPRINSERT: {
         auto o = h->C<IROp_VSToFGPRInsert>();
         const unsigned src = OpSizeToSize(o->SrcElementSize);
-        vec(o->Vector); g(o->Src, src == 8); toFloat(size, src); lane(w ? 34 : 32, 0);
-        return finish();
+        g(o->Src, src == 8); toFloat(size, src);
+        return bareDone();
     }
     case OP_FLOAT_FROMGPR_S: {
         const unsigned src = OpSizeToSize(h->C<IROp_Float_FromGPR_S>()->SrcElementSize);
@@ -357,14 +375,14 @@ bool Emitter::vectorOps(Ref node, const IROp_Header *h) {
     }
     case OP_FLOAT_FTOF: {
         const unsigned src = OpSizeToSize(h->C<IROp_Float_FToF>()->SrcElementSize), dest = size ? size : reg;
-        vec(a(0)); lane(src == 8 ? 33 : 31, 0); op(dest == 8 ? F64Promote : F32Demote);
+        get(bare(a(0), src == 8)); op(dest == 8 ? F64Promote : F32Demote);
         return single(dest);
     }
     case OP_FLOAT_TOGPR_ZS: case OP_FLOAT_TOGPR_S: {
         const unsigned src = OpSizeToSize(h->C<IROp_Float_ToGPR_ZS>()->SrcElementSize), dest = reg;
-        vec(a(0));
-        if (h->Op == OP_FLOAT_TOGPR_S) roundVec(src == 8, RoundMode::Host);
-        lane(src == 8 ? 33 : 31, 0); sat((dest == 8 ? 4 : 0) + (src == 8 ? 2 : 0)); def(id, dest == 8 ? I64 : I32);
+        if (h->Op == OP_FLOAT_TOGPR_S) { vec(a(0)); roundVec(src == 8, RoundMode::Host); lane(src == 8 ? 33 : 31, 0); }
+        else get(bare(a(0), src == 8));
+        sat((dest == 8 ? 4 : 0) + (src == 8 ? 2 : 0)); def(id, dest == 8 ? I64 : I32);
         return true;
     }
     case OP_VECTOR_STOF:

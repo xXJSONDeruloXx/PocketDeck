@@ -1,0 +1,40 @@
+A picture that is not Metal's own takes care of itself (Gamescope.m).
+--- a/src/kosmickrisp/bridge/mtl_command_queue.m
++++ b/src/kosmickrisp/bridge/mtl_command_queue.m
+@@ -9,6 +9,13 @@
+ #include <Metal/MTLDevice.h>
+ #include <Metal/MTLCommandQueue.h>
+ 
++/* A layer may hand out drawables that it makes the display's own from later.
++ * Metal cannot wait for those or signal them, so they do it themselves. */
++@protocol own_drawable
++- (void)drawnFrom:(id)queue;
++- (void)drawnBy:(id)queue;
++@end
++
+ /* MTL4CommitOptions */
+ mtl_commit_options *
+ mtl_new_commit_options(void)
+@@ -115,7 +122,10 @@
+    @autoreleasepool {
+       id<MTL4CommandQueue> q = (id<MTL4CommandQueue>)queue;
+       id<MTLDrawable> d = (id<MTLDrawable>)drawable;
+-      [q waitForDrawable:d];
++      if ([(id)d respondsToSelector:@selector(drawnFrom:)])
++         [(id<own_drawable>)d drawnFrom:q];
++      else
++         [q waitForDrawable:d];
+    }
+ }
+ 
+@@ -125,6 +135,9 @@
+    @autoreleasepool {
+       id<MTL4CommandQueue> q = (id<MTL4CommandQueue>)queue;
+       id<MTLDrawable> d = (id<MTLDrawable>)drawable;
+-      [q signalDrawable:d];
++      if ([(id)d respondsToSelector:@selector(drawnBy:)])
++         [(id<own_drawable>)d drawnBy:q];
++      else
++         [q signalDrawable:d];
+    }
+ }

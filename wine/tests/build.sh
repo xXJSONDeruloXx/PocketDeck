@@ -2,7 +2,7 @@
 set -e
 cd /ours/tests
 : > /tmp/shaders.h
-for s in fetch.comp full.vert layers.geom color.frag; do glslangValidator --quiet -V --target-env vulkan1.3 --vn ${s%.*}_${s#*.} -o /tmp/s.h $s && cat /tmp/s.h >> /tmp/shaders.h; done
+for s in fetch.comp texels.comp full.vert layers.geom color.frag; do glslangValidator --quiet -V --target-env vulkan1.3 --vn ${s%.*}_${s#*.} -o /tmp/s.h $s && cat /tmp/s.h >> /tmp/shaders.h; done
 /opt/llvm-mingw/bin/x86_64-w64-mingw32-clang -O1 -Wall -I/tmp -I/work/kosmickrisp/mesa/include vktest.c -o /ours/out/vktest.exe
 ls -l /ours/out/vktest.exe
 /opt/llvm-mingw/bin/x86_64-w64-mingw32-clang -O1 -Wall crttest.c -o /ours/out/crttest.exe

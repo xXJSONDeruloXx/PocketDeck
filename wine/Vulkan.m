@@ -11,6 +11,7 @@
 #include <string.h>
 #define VK_USE_PLATFORM_METAL_EXT
 #include <vulkan/vulkan.h>
+#include "Gamescope.h"
 
 // In the order in which they are destroyed
 #define SINGLE(X) X(Framebuffer) X(PipelineCache) X(PipelineLayout) X(DescriptorUpdateTemplate) X(DescriptorPool) X(DescriptorSetLayout) X(ShaderModule) \
@@ -45,6 +46,9 @@ static struct device {
 } devices[SLOTS];
 static struct { VkInstance instance; int driver; bool direct3d12; } instances[SLOTS];
 static CFMutableDictionaryRef surfaces;  // and the instance of each
+static PFN_vkQueuePresentKHR present_of[2];
+static _Atomic uint64_t pictures;
+uint64_t vulkan_pictures(void) { return pictures; }
 
 static struct device *of(VkDevice d) {
     for (int i = 0; i < SLOTS; i++) if (devices[i].device == d) return &devices[i];
@@ -199,6 +203,7 @@ static VkResult make_device(int driver, VkPhysicalDevice physical, const VkDevic
         MORE(X)
 #undef X
         d->driver = driver; d->of_device = of_device;
+        present_of[driver] = (PFN_vkQueuePresentKHR)of_device(*out, "vkQueuePresentKHR");
         // find() routes extension names through core wrappers. Fill their
         // slots on devices exporting only the extension spelling.
 #define ALIAS(F, suffix) if (!d->F) d->F = (PFN_vk##F)of_device(*out, "vk" #F #suffix)
@@ -238,13 +243,33 @@ static VkResult make_instance(int driver, const VkInstanceCreateInfo *info, cons
     *out = NULL;
     return VK_ERROR_INITIALIZATION_FAILED;
 }
+static VkResult present(int driver, VkQueue queue, const VkPresentInfoKHR *info) {
+    VkResult r = present_of[driver](queue, info);
+    bool accepted = r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR;
+    // A rejected swapchain may share the call with one that did present.
+    bool rejected = r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_ERROR_SURFACE_LOST_KHR || r == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT;
+#ifdef VK_EXT_present_timing
+    rejected |= r == VK_ERROR_PRESENT_TIMING_QUEUE_FULL_EXT;
+#endif
+    if (rejected && info->swapchainCount > 1 && info->pResults) {
+        for (uint32_t i = 0; i < info->swapchainCount && !accepted; i++)
+            accepted = info->pResults[i] == VK_SUCCESS || info->pResults[i] == VK_SUBOPTIMAL_KHR;
+    }
+    if (accepted) { pictures++; gamescope_shown(); }
+    return r;
+}
 #define PER_DRIVER(D) \
+    static VkResult VKAPI_CALL present_##D(VkQueue queue, const VkPresentInfoKHR *info) { return present(D, queue, info); } \
     static VkResult VKAPI_CALL create_device_##D(VkPhysicalDevice p, const VkDeviceCreateInfo *info, const VkAllocationCallbacks *a, VkDevice *out) { return make_device(D, p, info, a, out); } \
     static VkResult VKAPI_CALL create_instance_##D(const VkInstanceCreateInfo *info, const VkAllocationCallbacks *a, VkInstance *out) { return make_instance(D, info, a, out); }
 PER_DRIVER(MOLTENVK) PER_DRIVER(KOSMICKRISP)
 static PFN_vkVoidFunction theirs(VkInstance instance, const char *name) {
     for (int i = 0; i < SLOTS; i++) if (instances[i].instance == instance) return drivers[instances[i].driver].of_instance(instance, name);
     return NULL;
+}
+static bool moltenvks(VkInstance instance) {
+    for (int i = 0; i < SLOTS; i++) if (instances[i].instance == instance) return instances[i].driver == MOLTENVK;
+    return false;
 }
 static void VKAPI_CALL destroy_instance(VkInstance instance, const VkAllocationCallbacks *a) {
     if (!instance) return;
@@ -266,12 +291,16 @@ static VkResult VKAPI_CALL create_surface(VkInstance instance, const VkMetalSurf
         return VK_ERROR_OUT_OF_HOST_MEMORY;
     }
     CFDictionarySetValue(surfaces, *out, instance);
+    if (moltenvks(instance)) gamescope_unfiltered++;
     os_unfair_lock_unlock(&lock);
     return r;
 }
 static void VKAPI_CALL destroy_surface(VkInstance instance, VkSurfaceKHR surface, const VkAllocationCallbacks *a) {
     os_unfair_lock_lock(&lock);
-    if (surfaces && surface) CFDictionaryRemoveValue(surfaces, surface);
+    if (surfaces && surface && CFDictionaryContainsKey(surfaces, surface)) {
+        CFDictionaryRemoveValue(surfaces, surface);
+        if (moltenvks(instance)) gamescope_unfiltered--;
+    }
     os_unfair_lock_unlock(&lock);
     ((PFN_vkDestroySurfaceKHR)theirs(instance, "vkDestroySurfaceKHR"))(instance, surface, a);
 }
@@ -280,6 +309,7 @@ static void release_surface(const void *key, const void *value, void *context) {
     VkInstance instance = (VkInstance)value;
     PFN_vkDestroySurfaceKHR destroy = (PFN_vkDestroySurfaceKHR)theirs(instance, "vkDestroySurfaceKHR");
     destroy(instance, (VkSurfaceKHR)key, NULL);
+    if (moltenvks(instance)) gamescope_unfiltered--;
 }
 
 // Proton's Direct3D 12 (vkd3d-proton) starts only where the driver has transform feedback, and places a texture's view of a buffer at any texel. Metal has
@@ -332,9 +362,9 @@ static PFN_vkVoidFunction ours(int driver, const char *name) {
         { "vkCreateSwapchain", create_swapchain }, { "vkDestroySwapchain", destroy_swapchain }, { "vkCreateMetalSurface", create_surface }, { "vkDestroySurface", destroy_surface },
         { "vkDestroyInstance", destroy_instance }, { "vkDestroyDevice", destroy_device }, { "vkGetDeviceProcAddr", vulkan_of_device },
     };
-    static const struct entry each[2][3] = {
-        { { "vkCreateInstance", create_instance_MOLTENVK }, { "vkCreateDevice", create_device_MOLTENVK }, { "vkGetInstanceProcAddr", vulkan_of_instance } },
-        { { "vkCreateInstance", create_instance_KOSMICKRISP }, { "vkCreateDevice", create_device_KOSMICKRISP }, { "vkGetInstanceProcAddr", kosmickrisp_of_instance } },
+    static const struct entry each[2][4] = {
+        { { "vkCreateInstance", create_instance_MOLTENVK }, { "vkCreateDevice", create_device_MOLTENVK }, { "vkGetInstanceProcAddr", vulkan_of_instance }, { "vkQueuePresent", present_MOLTENVK } },
+        { { "vkCreateInstance", create_instance_KOSMICKRISP }, { "vkCreateDevice", create_device_KOSMICKRISP }, { "vkGetInstanceProcAddr", kosmickrisp_of_instance }, { "vkQueuePresent", present_KOSMICKRISP } },
     };
     PFN_vkVoidFunction f = IN(each[driver], name);
     return f ? f : IN(both, name);
@@ -371,6 +401,8 @@ void vulkan_prepare(void (*log)(const char *, ...)) {
     if (![MTLCreateSystemDefaultDevice() supportsFamily:(MTLGPUFamily)5002 /* Metal 4 */] || !dladdr(vulkan_prepare, &here)) return;
     CFTimeInterval began = CFAbsoluteTimeGetCurrent();
     NSString *path = [[@(here.dli_fname) stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"libvulkan_kosmickrisp.dylib"];
+    NSString *(*own)(NSString *) = dlsym(RTLD_DEFAULT, "own_library");  // where it is a framework
+    if (own && [NSFileManager.defaultManager fileExistsAtPath:own(@"libvulkan_kosmickrisp")]) path = own(@"libvulkan_kosmickrisp");
     void *(*view)(const char *, size_t *, bool *) = dlsym(RTLD_DEFAULT, "shell_view");
     if (view) view(path.fileSystemRepresentation, NULL, NULL);
     void *lib = dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_LOCAL);
@@ -385,7 +417,7 @@ void *madeira_vulkan_symbol(const char *name) {
     return !strcmp(name, "vkGetInstanceProcAddr") ? first ? (void *)kosmickrisp_of_instance : (void *)vulkan_of_instance : !strcmp(name, "vkGetDeviceProcAddr") ? (void *)vulkan_of_device : NULL;
 }
 
-// When the program's threads are gone. Returns how many objects it had left.
+// When the program's threads are gone. Returns the object count, or -1 if a device may still be busy.
 int vulkan_end(void) {
     int n = 0;
     bool left = false;
@@ -406,7 +438,7 @@ int vulkan_end(void) {
             left = true;
         } else n += drop_device(&devices[i]);
     }
-    if (left) return n;  // what is left still uses the surfaces and its instance
+    if (left) return -1;  // what is left still uses the surfaces and its instance
     if (surfaces) {
         long count = CFDictionaryGetCount(surfaces);
         CFDictionaryApplyFunction(surfaces, release_surface, NULL);

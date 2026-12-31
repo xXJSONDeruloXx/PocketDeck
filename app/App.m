@@ -1,5 +1,8 @@
 // Steam: Valve's client for the Mac, with its own Chromium, in this app. The shell calls app_start when code can be loaded (shell.m).
+#include <sys/resource.h>
+#include "Name.h"
 #import <UIKit/UIKit.h>
+#include <sys/clonefile.h>
 #include <sys/stat.h>
 #import <Metal/Metal.h>
 #include <dlfcn.h>
@@ -19,10 +22,12 @@ static UIView *title_in;
 static volatile bool given_up;  // the title says why
 static NSString *documents, *steam_dir;
 NSString *valve_folder;  // Valve's packages as downloaded and unpacked
+extern NSString *shell_folder(NSString *name);  // shell.m
 extern bool valve_open(NSString *folder, NSString *links);
-extern void *valve_load(const char *name);
+extern void *valve_load(const char *name), *valve_symbol(const char *library, const char *name);
+extern bool valve_pieces(NSString *folder, NSString *words);
 extern int (*valve_program(const char *name))(int, char **);
-extern NSString *own_folder(void);
+extern NSString *own_folder(void), *own_library(NSString *name);
 extern void *shell_view(const char *path, size_t *size, bool *known);
 extern uint64_t game_pictures(void);
 extern bool cef_host_drawn(void);
@@ -192,13 +197,51 @@ NSString *steam_play_tools(void) {
     return [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:all options:0 error:nil] encoding:NSUTF8StringEncoding];
 }
 
+// Development only: Documents/pieces-steam.txt starts Steam from pieces, in a home folder of its own
+static bool pieces_wanted(void);
+extern bool shell_standalone(void), shell_development(void);
+static bool in_pieces(void) { return shell_standalone() || pieces_wanted(); }
+// With the word SESSION=1 the test home gets a fresh copy of the account, and with GAME=<number> one of that game and its Windows folder: the way to try a
+// signed-in client without touching the real one and its saves. The copies take no room until they change.
+static void copy_session(NSString *from) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSMutableArray *names = [NSMutableArray new];
+    NSString *apps = [steam_dir stringByAppendingPathComponent:@"steamapps"];
+    for (NSString *word in [[NSString stringWithContentsOfFile:[documents stringByAppendingPathComponent:@"pieces-steam.txt"] encoding:NSUTF8StringEncoding error:nil]
+                            componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]) {
+        if ([word isEqual:@"SESSION=1"]) [names addObjectsFromArray:@[@"config", @"userdata", @"appcache", @"local.vdf", @"registry.vdf"]];
+        if (![word hasPrefix:@"GAME="]) continue;
+        for (NSString *id in @[[word substringFromIndex:5], @"4628740"]) {
+            NSString *manifest = [NSString stringWithFormat:@"steamapps/appmanifest_%@.acf", id];
+            NSArray *said = [[NSString stringWithContentsOfFile:[from stringByAppendingPathComponent:manifest] encoding:NSUTF8StringEncoding error:nil] componentsSeparatedByString:@"\""];
+            NSUInteger at = [said indexOfObject:@"installdir"];
+            if (at == NSNotFound || at + 2 >= said.count) { probe_log("no game %s to copy", id.UTF8String); continue; }
+            [names addObjectsFromArray:@[manifest, [@"steamapps/common" stringByAppendingPathComponent:said[at + 2]], [@"steamapps/compatdata" stringByAppendingPathComponent:id]]];
+        }
+    }
+    for (NSString *n in @[@"common", @"compatdata"]) [fm createDirectoryAtPath:[apps stringByAppendingPathComponent:n] withIntermediateDirectories:YES attributes:nil error:nil];
+    for (NSString *n in names) {
+        NSString *to = [steam_dir stringByAppendingPathComponent:n], *of = [from stringByAppendingPathComponent:n];
+        if (![fm fileExistsAtPath:of]) continue;
+        [fm removeItemAtPath:to error:nil];
+        if (clonefile(of.fileSystemRepresentation, to.fileSystemRepresentation, 0)) probe_log("copy of %s: %s", n.UTF8String, strerror(errno));
+    }
+}
+static bool pieces_wanted(void) {
+    return shell_development() && [NSFileManager.defaultManager fileExistsAtPath:[NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"pieces-steam.txt"]];
+}
 // Steam writes next to its own files, so its folder lives in the app data. ValveUpdate.m puts Valve's shared files there.
 static void lay_out(void) {
     NSFileManager *fm = NSFileManager.defaultManager;
-    NSString *home = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"home"];
+    NSString *home = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:pieces_wanted() ? @"home-pieces" : shell_folder(@"home")];
     steam_dir = [home stringByAppendingPathComponent:@"Steam"];
     for (NSString *d in @[@"config", @"logs", @"package"])
         [fm createDirectoryAtPath:[steam_dir stringByAppendingPathComponent:d] withIntermediateDirectories:YES attributes:nil error:nil];
+    // A test home has Valve's shared files, but nothing of the account
+    if (pieces_wanted()) for (NSString *n in @[@"clientui", @"controller_base", @"friends", @"graphics", @"public", @"resource", @"steam", @"steamui", @"tenfoot", @"laid_out", @"steam_dev.cfg"])
+        clonefile([[home.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"home/Steam"] stringByAppendingPathComponent:n].fileSystemRepresentation,
+                  [steam_dir stringByAppendingPathComponent:n].fileSystemRepresentation, 0);
+    if (pieces_wanted()) copy_session([home.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"home/Steam"]);
     NSString *usual = [home stringByAppendingPathComponent:@"Library/Application Support"];
     [fm createDirectoryAtPath:usual withIntermediateDirectories:YES attributes:nil error:nil];
     [fm removeItemAtPath:[usual stringByAppendingPathComponent:@"Steam"] error:nil];
@@ -259,40 +302,77 @@ static void tell_memory(void) {
     char line[512]; int k = 0;
     for (int t = 0; t < 256; t++) if (by[t] >> 20 >= 15 && k < 480) k += snprintf(line + k, sizeof line - k, " %d:%zu", t, by[t] >> 20);
     thread_act_array_t all; mach_msg_type_number_t count;
-    static struct { thread_t t; double used; } before[256];
-    char busy[600] = ""; int b = 0;
+    static uint64_t drawn, when;
+    uint64_t pictures = game_pictures(), now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    static struct { thread_t t; double used; uint64_t done, cycles; } before[256];
+    char busy[900] = ""; int b = 0;
     if (!task_threads(mach_task_self(), &all, &count)) {
         for (mach_msg_type_number_t j = 0; j < count; j++) {
             thread_extended_info_data_t e; mach_msg_type_number_t en = THREAD_EXTENDED_INFO_COUNT;
             if (!thread_info(all[j], THREAD_EXTENDED_INFO, (thread_info_t)&e, &en)) {
                 double used = (e.pth_user_time + e.pth_system_time) / 1e9; int k2 = all[j] / 256 % 256;
                 double spent = before[k2].t == all[j] ? used - before[k2].used : 0;
+                if (before[k2].t != all[j]) before[k2].cycles = 0;
                 before[k2].t = all[j]; before[k2].used = used;
-                if (spent > 0.4 && b < 540) b += snprintf(busy + b, sizeof busy - b, " %.30s=%.0f%%", e.pth_name[0] ? e.pth_name : "?", spent * 10);
+                if (spent <= 0.4 || b >= 800) goto next;
+                b += snprintf(busy + b, sizeof busy - b, " %.30s=%.0f%%", e.pth_name[0] ? e.pth_name : "?", spent * 10);
+                // PROC_PIDTHREADCOUNTS: for each kind of core the instructions, cycles, two times and the energy
+                extern int proc_pidinfo(int, int, uint64_t, void *, int);
+                struct { uint16_t kinds, no; uint32_t none; uint64_t of[4][5]; } c = {0};
+                thread_identifier_info_data_t id; mach_msg_type_number_t in = THREAD_IDENTIFIER_INFO_COUNT;
+                if (thread_info(all[j], THREAD_IDENTIFIER_INFO, (thread_info_t)&id, &in) || proc_pidinfo(getpid(), 34, id.thread_id, &c, sizeof c) <= 8) goto next;
+                uint64_t done = 0, cycles = 0;
+                for (int i = 0; i < c.kinds && i < 4; i++) done += c.of[i][0], cycles += c.of[i][1];
+                if (before[k2].cycles && cycles > before[k2].cycles && pictures > drawn)
+                    b += snprintf(busy + b, sizeof busy - b, "(%.1fM/%.1fM)", (cycles - before[k2].cycles) / 1e6 / (pictures - drawn), (done - before[k2].done) / 1e6 / (pictures - drawn));
+                before[k2].done = done; before[k2].cycles = cycles;
             }
+        next:
             mach_port_deallocate(mach_task_self(), all[j]);
         }
         vm_deallocate(mach_task_self(), (vm_address_t)all, count * sizeof *all);
     }
-    probe_log("busy:%s", busy);
-    static uint64_t drawn, when;
-    uint64_t pictures = game_pictures(), now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    probe_log("busy:%s", busy);  // (cycles/instructions a picture)
     if (pictures != drawn) probe_log("game: %.1f pictures a second", (pictures - drawn) * 1e9 / (now - when));
+    static struct rusage_info_v6 last;
+    struct rusage_info_v6 use;
+    extern int proc_pid_rusage(int, int, rusage_info_t *);
+    if (!proc_pid_rusage(getpid(), RUSAGE_INFO_V6, (rusage_info_t *)&use)) {
+        double cycles = use.ri_pcycles - last.ri_pcycles, seconds = (use.ri_user_ptime + use.ri_system_ptime - last.ri_user_ptime - last.ri_system_ptime) / 24e6;
+        double done = use.ri_pinstructions - last.ri_pinstructions, shown = pictures - drawn, energy = use.ri_energy_nj - last.ri_energy_nj;
+        if (last.ri_cycles && seconds > 0 && now > when) probe_log("fast cores: %.2f GHz, %.0f%% busy, %.2f instructions a cycle, %.1f million cycles a picture, all cores %.2f W",
+            cycles / seconds / 1e9, seconds * 1e11 / (now - when), done / cycles, shown > 0 ? cycles / shown / 1e6 : 0, energy / (now - when));
+        last = use;
+    }
+    static struct rusage was;
+    struct rusage r;
+    if (!getrusage(RUSAGE_SELF, &r)) {
+        if (was.ru_utime.tv_sec && now > when) probe_log("system: %.0f%% busy, %ld page faults", ((r.ru_stime.tv_sec - was.ru_stime.tv_sec) * 1e9 + (r.ru_stime.tv_usec - was.ru_stime.tv_usec) * 1e3) * 100 / (now - when),
+            r.ru_minflt + r.ru_majflt - was.ru_minflt - was.ru_majflt);
+        was = r;
+    }
     drawn = pictures; when = now;
     probe_log("memory: %llu MB in use, graphics %lu MB, by label%s, by the system's count graphics %lld media %lld network %lld own %llu compressed %llu", v.phys_footprint >> 20, (unsigned long)[MTLCreateSystemDefaultDevice() currentAllocatedSize] >> 20, line,
         v.ledger_tag_graphics_footprint >> 20, v.ledger_tag_media_footprint >> 20, v.ledger_tag_network_nonvolatile >> 20, v.internal >> 20, v.compressed >> 20);
 }
 extern void leaks_start(void), sample_threads(void);
-extern bool game_test(void);
+extern bool game_test(void), valve_test(void);
 extern void game_prepare(void);
 extern void controls_start(UIWindow *over);
-extern void valve_load_rest(void), shell_leave_debugger(void);
-extern bool cef_host_load(void), shell_unlocked(void);
+extern void valve_load_rest(void);
+extern bool cef_host_load(void);
+#ifndef PUBLIC_ONLY
+extern void shell_leave_debugger(void);
+extern bool shell_unlocked(void);
+#endif
 extern bool shell_signed(void), valve_stage(NSString *, NSString *);
 extern void valve_bundled(void);
 static void not_loaded(NSString *what) {
     given_up = true;
-    say([(shell_signed() || shell_unlocked()) ? what : @"The app did not stay unlocked while Steam was loading." stringByAppendingString:@"\nClose the app and open it again."]);
+#ifndef PUBLIC_ONLY
+    if (!shell_signed() && !shell_unlocked()) what = @"The app did not stay unlocked while Steam was loading.";
+#endif
+    say([what stringByAppendingString:@"\nClose the app and open it again."]);
 }
 extern void cef_host_show(UIView *in, NSString *steam), cef_host_fit(void), cef_host_start(void);
 extern bool app_has_memory_right(void);
@@ -306,25 +386,35 @@ static bool addresses_enough(void) {
 }
 static void run(void) {
     loading = mach_thread_self();
-    if (game_test()) return;
-    if (!addresses_enough()) {
+    if (shell_standalone()) {  // the pages in WebKit, and games from pieces too
+        setenv("STEAM_WEB", "1", 1);
+        setenv("FEXPIECES", "1", 1);
+        setenv("MADEIRA_D3D9", "native", 0);
+    }
+    if (shell_development() && game_test()) return;
+    if (!in_pieces() && !addresses_enough()) {
         bool right = app_has_memory_right();
         tell("iOS refuses the 2 x 16 GB of addresses that Steam's browser needs; memory right %d", right);
         given_up = true;
         say(right ? @"iOS gives apps on this device too few addresses for Steam."
-                  : @"iOS gives this install too few addresses for Steam.\nInstall DroidDeck again with Apple's \u201cIncreased Memory Limit\u201d right, which iloader gives it. That may help.");
+                  : @"iOS gives this install too few addresses for Steam.\nInstall " APP_NAME " again with Apple's \u201cIncreased Memory Limit\u201d right, which iloader gives it. That may help.");
         return;
     }
     // SteamOS's own first setup is about plugging in a keyboard and updating the system.
     for (NSString *n in @[@"CompletedOOBEStage1", @"CompletedOOBE"]) registry_default(n, @"1");
-    if ([NSFileManager.defaultManager fileExistsAtPath:[documents stringByAppendingPathComponent:@"leaks.txt"]]) leaks_start();
-    NSString *shim = [own_folder() stringByAppendingPathComponent:@"libMacShim.dylib"];
+    if (shell_development() && [NSFileManager.defaultManager fileExistsAtPath:[documents stringByAppendingPathComponent:@"leaks.txt"]]) leaks_start();
+    NSString *shim = own_library(@"libMacShim");
     if (!shell_signed()) shell_view(shim.fileSystemRepresentation, NULL, NULL);
     void *lib = dlopen(shim.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL);
     if (!lib) { probe_log("FAILED libMacShim %s", dlerror()); return; }
+#ifndef PUBLIC_ONLY
     ((void (*)(void))dlsym(lib, "shim_complete_hidden_classes"))();
+#endif
+    if (shell_development() && valve_test()) return;
     if (shell_signed()) valve_bundled();
     else if (!valve_open(valve_folder, [own_folder() stringByAppendingPathComponent:@"links"])) { not_loaded(@"Steam's files are missing."); return; }
+    NSString *words = pieces_wanted() ? [NSString stringWithContentsOfFile:[documents stringByAppendingPathComponent:@"pieces-steam.txt"] encoding:NSUTF8StringEncoding error:nil] : nil;
+    if (in_pieces() && !valve_pieces(valve_folder, words)) { not_loaded(@"Steam's files did not load."); return; }
     const char *libs[] = {"crashhandler", "libtier0_s", "libvstdlib_s", "libaudio", "filesystem_stdio", "steamclient", "libvideo", "vgui2_s", "chromehtml", "steamui"};
     for (int i = 0; i < 10; i++) {
         char name[64]; snprintf(name, sizeof name, "%s.dylib", libs[i]);
@@ -346,16 +436,18 @@ static void run(void) {
     if (!cef_host_load()) { not_loaded(@"Steam's web browser did not load."); return; }
     tell("Steam's browser is loaded");
     valve_load_rest();
+#ifndef PUBLIC_ONLY
     if (!shell_signed() && ![NSFileManager.defaultManager fileExistsAtPath:[documents stringByAppendingPathComponent:@"debugger.txt"]]) shell_leave_debugger();
-    int (*start)(int, const char **, void *) = dlsym(lib, "SteamDllMainEx");
+#endif
+    int (*start)(int, const char **, void *) = valve_symbol("steamui.dylib", "SteamDllMainEx");
     NSMutableArray *args = [@[@"steam_osx", @"-noverifyfiles", @"-nobootstrapupdate", @"-skipinitialbootstrap", @"-gamepadui", @"-nocrashdialog"] mutableCopy];
-    NSString *extra = [NSString stringWithContentsOfFile:[documents stringByAppendingPathComponent:@"args.txt"] encoding:NSUTF8StringEncoding error:nil];
+    NSString *extra = shell_development() ? [NSString stringWithContentsOfFile:[documents stringByAppendingPathComponent:@"args.txt"] encoding:NSUTF8StringEncoding error:nil] : nil;
     for (NSString *s in [extra componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]) if (s.length) [args addObject:s];
     static const char *argv[64];
     int argc = 0;
     for (NSString *s in args) if (argc < 63) argv[argc++] = strdup(s.UTF8String);
     say(@"Starting Steam");
-    find_offline((const void *)start);
+    if (!in_pieces()) find_offline((const void *)start);
     probe_log("starting steamui %p, offline state %s", start, offline.look_again ? "found" : "not found");
     int r = start(argc, argv, NULL);
     probe_log("steamui ended with %d", r);
@@ -381,7 +473,7 @@ EX void app_stage(UIWindow *window, NSString *valve) {
     NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0];
     log_fd = open([docs stringByAppendingPathComponent:@"stage.log"].UTF8String, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSString *shim = [own_folder() stringByAppendingPathComponent:@"libMacShim.dylib"];
+        NSString *shim = own_library(@"libMacShim");
         void *lib = dlopen(shim.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL);
         if (!lib) probe_log("shim: %s", dlerror());
         bool ok = lib && valve_stage(valve, [docs stringByAppendingPathComponent:@"steam-stage"]);
@@ -414,7 +506,8 @@ EX void app_start(UIWindow *window, NSString *valve) {
     [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *x) { cef_host_fit(); }];
     [NSTimer scheduledTimerWithTimeInterval:10 repeats:YES block:^(NSTimer *x) { watch_memory(); dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         tell_memory();
-        if (!unlink([documents stringByAppendingPathComponent:@"sample.txt"].fileSystemRepresentation)) sample_threads();
+        NSString *sample = [documents stringByAppendingPathComponent:@"sample.txt"], *times = shell_development() ? [NSString stringWithContentsOfFile:sample encoding:NSUTF8StringEncoding error:nil] : nil;
+        if (times && !unlink(sample.fileSystemRepresentation)) for (int n = [times hasPrefix:@"times "] ? [times substringFromIndex:6].intValue : 1; n > 0; n--) sample_threads();
     }); }];
     NSThread *t = [[NSThread alloc] initWithBlock:^{ run(); }];
     t.stackSize = 16 << 20;

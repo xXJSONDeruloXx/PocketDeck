@@ -1,16 +1,17 @@
 // Runs one guest thread's translated code. The platform supplies the channel and the native imports; see RUNTIME.md.
 const THREADS = 0xf8000000, SIZE = 0x200000, STACK = 0x40000, LOOKUP = 0x40000, BOX = 0x100000;
 const EXTRA = 3072, STATE = EXTRA + 96, HALF = 4 << 20, BODY = 4096, ROOM = 1 << 20;
-const [Run, Install, Part, Quit, Query, Forget] = [16, 17, 18, 19, 20, 21];
+const [Run, Install, Part, Quit, Query, Forget] = [16, 17, 18, 19, 20, 21], ONCE = 32768, LARGE = 1;
 
 // The threads of a process share compiled modules, of which WebKit then keeps the machine code once. The page has shelf(), each worker borrower().
 const UNITS = 1 << 22; // flags[unit]: the shelf has it
 export const shelfFlags = () => new Uint8Array(new SharedArrayBuffer(UNITS));
 export function shelf(flags) {
     const kept = new Map(); // unit -> { module, holders }
-    const leave = (thread, unit) => {
-        const it = kept.get(unit);
-        if (!it?.holders.delete(thread) || it.holders.size) return;
+    const leave = (thread, unit, it = kept.get(unit)) => {
+        if (!it) return;
+        if (it.holders.size > 1) { it.holders.delete(thread); return; }
+        if (!it.holders.has(thread)) return;
         Atomics.store(flags, unit, 0);
         kept.delete(unit);
     };
@@ -27,7 +28,8 @@ export function shelf(flags) {
                 Atomics.store(flags, unit, 1);
             }
         },
-        over(thread) { for (const unit of [...kept.keys()]) leave(thread, unit); },
+        // leave can remove the current entry, never insert one. Avoid copying the entire shelf at exit.
+        over(thread) { kept.forEach((it, unit) => leave(thread, unit, it)); },
     };
 }
 export function borrower(flags, post) {
@@ -84,7 +86,7 @@ export async function run(thread, memory, helpersModule, platform) {
     // read the header once. A Run only needs the state following it.
     const ready = first.subarray(0, 4), registers = inbox.subarray(64, 64 + STATE);
     const output = bytes.subarray(base, base + STATE);
-    const answer = new Uint32Array(outbox.buffer, 0, 16);
+    const answer = new Uint32Array(outbox.buffer, 0, 16 + STATE / 4);
 
     // Fixed replies share outbox storage. The channel consumes each view synchronously.
     const sequenceView = outbox.subarray(0, 4), header = outbox.subarray(0, 64), full = outbox.subarray(0, 64 + STATE);
@@ -100,10 +102,25 @@ export async function run(thread, memory, helpersModule, platform) {
         // A control acknowledgement without changes needs just the header.
         const headerOnly = !changes && (kind === Install || kind === Forget || kind === Part || kind === Query);
         if (!headerOnly) outbox.set(output, 64);
-        if (changes) { outbox.set(bytes.subarray(box, box + changes), BODY); platform.write(outbox.subarray(0, BODY + changes), HALF); }
-        else platform.write(headerOnly ? header : full, HALF);
+        if (changes) outbox.set(bytes.subarray(box, box + changes), BODY);
+        const all = changes ? outbox.subarray(0, BODY + changes) : headerOnly ? header : full;
+        // One write, with a checksum in the place of an order (sync.h). Other workers write to this thread's Extra, so that is taken from the copy.
         answer[0] = sequence;
-        platform.write(sequenceView, HALF);
+        let sum = 0;
+        if (changes > ONCE) sum = LARGE;
+        else if (!headerOnly) {
+            sum = helpers.checksum(base, EXTRA, 0);
+            if (changes) sum = helpers.checksum(box, changes, sum);
+            for (let i = 16 + EXTRA / 4; i < 16 + STATE / 4; i++) sum = Math.imul(sum, 31) + answer[i] | 0;
+        }
+        for (let i = 0; i < 15; i++) sum = Math.imul(sum, 31) + answer[i] | 0;
+        answer[15] = sum;
+        if (changes > ONCE) {
+            answer[0] = sequence - 1;
+            platform.write(all, HALF);
+            answer[0] = sequence;
+            platform.write(sequenceView, HALF);
+        } else platform.write(all, HALF);
     };
     const receive = () => {
         for (let spins = 0; ; spins++) {

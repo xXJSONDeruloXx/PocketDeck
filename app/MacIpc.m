@@ -188,7 +188,12 @@ EX int Zem_trywait(sem_t *s) {
 // The one service that launchd would find for Steam runs in this app (ipcserver).
 static mach_port_t ipctool;
 static bool is_ipctool(const char *name) { return !strcmp(name, "com.valvesoftware.steam.ipctool"); }
+#ifdef PUBLIC_ONLY  // no other service is there for an app
+#define bootstrap_check_in(from, name, to) 1100
+#define bootstrap_look_up(from, name, to) 1102
+#else
 extern kern_return_t bootstrap_check_in(mach_port_t, const char *, mach_port_t *), bootstrap_look_up(mach_port_t, const char *, mach_port_t *);
+#endif
 EX kern_return_t Zootstrap_check_in(mach_port_t from, const char *name, mach_port_t *to) {
     if (!is_ipctool(name)) return bootstrap_check_in(from, name, to);
     kern_return_t r = mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, to);
@@ -270,11 +275,11 @@ EX int Zup2(int from, int to) { return in_child() ? to : dup2(from, to); }
 // Steam loads its libraries by several paths; all of them are this app's own copy.
 EX void *Zlopen(const char *path, int mode) {
     static void *(*original)(const char *, int);
-    static char folder[PATH_MAX];
+    static char folder[PATH_MAX], shim[PATH_MAX];  // this library
     if (!original) {
         Dl_info i;
         original = (void *(*)(const char *, int))dlsym(RTLD_DEFAULT, "dlopen");
-        if (dladdr((void *)Zlopen, &i)) strlcpy(folder, i.dli_fname, sizeof folder);
+        if (dladdr((void *)Zlopen, &i)) { strlcpy(folder, i.dli_fname, sizeof folder); strlcpy(shim, i.dli_fname, sizeof shim); }
         char *end = strrchr(folder, '/');
         if (end) *end = 0;
     }
@@ -284,7 +289,8 @@ EX void *Zlopen(const char *path, int mode) {
     // SdlShim.m answers for SDL.
     const char *(*valve_ready)(const char *) = (const char *(*)(const char *))dlsym(RTLD_DEFAULT, "valve_ready"), *ready = valve_ready ? valve_ready(base) : NULL;
     if (ready) strlcpy(own, ready, sizeof own);
-    else snprintf(own, sizeof own, "%s/%s", folder, !strncmp(base, "libSDL3.", 8) || !strcmp(base, "libsteaminput.dylib") ? "libMacShim.dylib" : base);
+    else if (!strncmp(base, "libSDL3.", 8) || !strcmp(base, "libsteaminput.dylib")) strlcpy(own, shim, sizeof own);
+    else snprintf(own, sizeof own, "%s/%s", folder, base);
     void *h = original(access(own, F_OK) ? path : own, mode);
     if (probe_log) probe_log("dlopen %s%s%s", path, h ? "" : ": ", h ? "" : dlerror());
     return h;
@@ -292,6 +298,13 @@ EX void *Zlopen(const char *path, int mode) {
 // Valve's web helper is a program of its own on a Mac; here it is a library running on a thread (CefHost.m sets these).
 EX const char *helper_path;
 EX void (*helper_start)(char *const argv[]);
+// WebHost.m's helper has a process number of its own, so that it can end: Steam looks whether the number still lives and starts another helper.
+static struct { _Atomic pid_t pid; _Atomic bool ended; } helper;
+EX pid_t helper_number(void) { return helper.pid ?: getpid(); }
+EX void helper_ended(void) { helper.ended = true; }
+EX void helper_begins(void) { static pid_t last = 80000; helper.ended = false; helper.pid = ++last; }
+static bool is_helper(uintptr_t pid) { return helper.pid && pid > 80000 && pid <= (uintptr_t)helper.pid; }
+static bool helper_lives(uintptr_t pid) { return pid == (uintptr_t)helper.pid && !helper.ended; }
 EX void *(*helper_symbol)(const char *name, void *found);
 static bool in_helper(const void *at) {
     Dl_info i;
@@ -332,6 +345,7 @@ EX int Zlat_IsSteamOS(void) { return 1; }
 static char platform[32];
 EX const char *ZetPlatformName(bool *is_64bit) {
     const char *(*real)(bool *) = dlsym(RTLD_DEFAULT, "GetPlatformName");
+    if (is_64bit) *is_64bit = true;  // without the unlock Valve's own is not there to say it, and Steam leaves out games that are for 64-bit systems only
     strlcpy(platform, real ? real(is_64bit) : "macos", sizeof platform);
     return platform;
 }
@@ -348,7 +362,7 @@ EX int ZreateSimpleProcess(char *const argv[], int flags, char *const env[], con
         return 0;
     }
     if (helper_start) helper_start(argv);
-    return getpid();
+    return helper_number();
 }
 // On a Mac Steam's program, libraries and files share one folder; here the files are in the app's data (STEAM_BASE_FOLDER).
 EX int ZNSGetExecutablePath(char *out, uint32_t *size) {
@@ -366,7 +380,7 @@ EX int Zladdr(const void *at, Dl_info *i) {
     static __thread char path[PATH_MAX];
     int r = dladdr(at, i);
     const char *f = r ? i->dli_fname : NULL;  // Steam finds its folder through its libraries, which are kept as packaged
-    if (f && ((strstr(f, "/Documents/valve/") && strstr(f, "/bins_")) || strstr(f, "/run/clones/") || (strstr(f, "/DroidDeck.app/Frameworks/") && strstr(f, ".dylib")))) {
+    if (f && ((strstr(f, "/Documents/valve/") && strstr(f, "/bins_")) || strstr(f, "/run/clones/") || (strstr(f, ".app/Frameworks/") && strstr(f, ".dylib")))) {
         snprintf(path, sizeof path, "%s/%s", getenv("STEAM_BASE_FOLDER"), strrchr(f, '/') + 1);
         i->dli_fname = path;
     }
@@ -815,6 +829,7 @@ EX int Zevent(int queue, const struct kevent *change, int changes, struct kevent
     return n;
 }
 EX int Zill(pid_t pid, int signal) {
+    if (is_helper(pid)) { if (helper_lives(pid)) return 0; errno = ESRCH; return -1; }
     if (!is_game(pid < 0 ? -pid : pid)) return kill(pid, signal);
     if (!game.running) { if (!game.collected) return 0; errno = ESRCH; return -1; }
     if (signal && probe_log) probe_log("game %d: signal %d", pid, signal);
@@ -823,6 +838,12 @@ EX int Zill(pid_t pid, int signal) {
 }
 // Like any child, a game that ended stays known until its end has been collected.
 EX pid_t Zaitpid(pid_t pid, int *status, int options) {
+    if (is_helper(pid)) {
+        while (helper_lives(pid) && !(options & WNOHANG)) usleep(50000);
+        if (helper_lives(pid)) return 0;
+        if (status) *status = 0;
+        return pid;
+    }
     if (!is_game(pid)) return waitpid(pid, status, options);
     while (game.running && !(options & WNOHANG)) usleep(50000);
     if (game.running) return 0;
@@ -831,6 +852,12 @@ EX pid_t Zaitpid(pid_t pid, int *status, int options) {
     return pid;
 }
 EX int Zaitid(idtype_t kind, id_t id, siginfo_t *info, int options) {
+    if (kind == P_PID && is_helper(id)) {
+        while (helper_lives(id) && !(options & WNOHANG)) usleep(50000);
+        memset(info, 0, sizeof *info);
+        if (!helper_lives(id)) { info->si_signo = SIGCHLD; info->si_code = CLD_EXITED; info->si_pid = id; }
+        return 0;
+    }
     if (kind != P_PID || !is_game(id)) return waitid(kind, id, info, options);
     while (game.running && !(options & WNOHANG)) usleep(50000);
     memset(info, 0, sizeof *info);

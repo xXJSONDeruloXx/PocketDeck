@@ -33,13 +33,18 @@ async def pin(stage, files):
     source = lists["osx"]
     source["bins_misc_linuxarm64"] = lists["linuxarm64"]["bins_misc_linuxarm64"]
     folder = "Documents/valve/" + version.decode() + "/have/"
+    # Match ValveUpdate.m's wanted() plus its Windows component. Checking
+    # only the receipts still on the device can silently drop shared files.
+    expected = {"bins_osx", "bins_client_osx", "webhelpers_osx", "webkit_osx",
+                "steamui_websrc_all", "bins_misc_linuxarm64"}
+    expected.update(k for k in source if k.endswith("_all") and not k.startswith("bins_"))
+    if set(await files.listdir(folder)) != expected or not expected <= source.keys():
+        raise ValueError("Incomplete Steam installation")
     selected = {}
-    for name in await files.listdir(folder):
-        if name not in source or source[name][1].encode() != await files.get_file_contents(folder + name):
+    for name in sorted(expected):
+        if source[name][1].encode() != await files.get_file_contents(folder + name):
             raise ValueError("Steam package mismatch: " + name)
         selected[name] = source[name]
-    if not {"bins_osx", "bins_client_osx", "webhelpers_osx", "webkit_osx", "steamui_websrc_all", "bins_misc_linuxarm64"} <= selected.keys():
-        raise ValueError("Incomplete Steam installation")
     (stage / "steam-packages.json").write_text(json.dumps(dict(version=version.decode(), packages=selected), sort_keys=True))
 
 

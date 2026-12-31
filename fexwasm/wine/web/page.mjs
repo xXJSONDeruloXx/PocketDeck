@@ -16,13 +16,25 @@ window.start = thread => {
     // The native thread slot can be reused before this worker posts "over".
     // Track module ownership by the worker lifetime, independent of the slot.
     const owner = {};
-    w.onmessage = ({ data }) => {
-        if (data !== "over") return modules.message(owner, data, answer => w.postMessage(answer));
+    let closed = false;
+    const close = () => {
+        if (closed) return;
+        closed = true;
         w.terminate();
         modules.over(owner);
     };
-    w.onerror = e => log(`thread ${thread}: ${e.message} ${e.filename}:${e.lineno}`);
-    w.postMessage({ p, thread, memory, helpers, bells, flags });
+    const send = data => {
+        try { w.postMessage(data); }
+        catch (e) { close(); throw e; }
+    };
+    w.onmessage = ({ data }) => {
+        if (closed) return;
+        if (data === "over") close();
+        else modules.message(owner, data, send);
+    };
+    w.onerror = e => { close(); log(`thread ${thread}: ${e.message} ${e.filename}:${e.lineno}`); };
+    w.onmessageerror = () => { close(); log(`thread ${thread}: invalid worker message`); };
+    send({ p, thread, memory, helpers, bells, flags });
 };
 const words = new Int32Array(memory.buffer);
 window.pause = thread => { Atomics.store(bells, thread * 16 + 3, 1); Atomics.store(words, pollAt(thread), 1); };

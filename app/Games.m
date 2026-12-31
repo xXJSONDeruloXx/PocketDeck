@@ -1,6 +1,7 @@
 // Starts Windows programs: loads Wine (wine/Windows.m, libwindows.dylib) when the first one is asked for.
 // Documents/windows holds libwindows.dylib and the folders it needs (dev.sh windows).
 #import <sys/stat.h>
+#include "Name.h"
 #import <UIKit/UIKit.h>
 #include <CommonCrypto/CommonDigest.h>
 #include <dlfcn.h>
@@ -12,6 +13,7 @@
 #include <sys/utsname.h>
 #include <unistd.h>
 
+extern NSString *shell_folder(NSString *name);  // shell.m
 extern void probe_log(const char *fmt, ...);
 extern void share_note(const char *line);  // App.m
 // A line of ours for the log that the player can share. Nothing that Steam or a game writes goes there.
@@ -24,13 +26,17 @@ extern void *shell_view(const char *path, size_t *size, bool *known);
 extern NSString *valve_for_windows(void);
 
 static void *lib;
-extern bool shell_signed(void);
+extern bool shell_signed(void), shell_standalone(void);
 #import "WindowsFolder.h"
-static NSString *windows_folder(void) { return shell_signed() ? personal_windows() : classic_windows(); }
+static NSString *windows_folder(void) { return shell_standalone() ? signed_windows() : shell_signed() ? personal_windows() : classic_windows(); }
+extern NSString *own_library(NSString *name);  // shell.m
+#import "SignedFiles.h"
+// The 64-bit files run without the unlock only if their code came signed with them, see fexwasm/wine/signed.py.
+static bool signed_64bit(void) { return !shell_signed() || shell_standalone() || [NSFileManager.defaultManager fileExistsAtPath:[windows_folder() stringByAppendingPathComponent:@"arm64ec-windows/code.dylib"]]; }
 static bool load(void) {
     if (lib) return true;
-    if (shell_signed() && !prepared_windows()) return false;
-    NSString *path = [windows_folder() stringByAppendingPathComponent:@"libwindows.dylib"];
+    if (shell_signed() && !shell_standalone() && !prepared_windows()) return false;
+    NSString *path = shell_standalone() ? own_library(@"libwindows") : [windows_folder() stringByAppendingPathComponent:@"libwindows.dylib"];
     CFTimeInterval began = CFAbsoluteTimeGetCurrent();
     if (!shell_signed()) shell_view(path.fileSystemRepresentation, NULL, NULL);
     lib = dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_LOCAL);
@@ -58,21 +64,27 @@ static NSString *put_together(NSString *proton) {
     // Wine's HTML engine, which installers and launchers use. Without it Wine tries to download it, and the program waits for that.
     [fm createSymbolicLinkAtPath:[to stringByAppendingPathComponent:@"gecko"] withDestinationPath:[files stringByAppendingPathComponent:@"share/wine/gecko"] error:nil];
     int valve = 0, ours = 0;
+    NSString *marked = shell_standalone() ? signed_files([files stringByAppendingPathComponent:@"lib/wine"]) : nil;
     for (NSString *n in [fm contentsOfDirectoryAtPath:own error:nil]) {
+        if (marked && [n isEqual:@"prepared"]) continue;
         NSString *from = [own stringByAppendingPathComponent:n], *here = [to stringByAppendingPathComponent:n];
         if (![n hasSuffix:@"-windows"]) { [fm createSymbolicLinkAtPath:here withDestinationPath:from error:nil]; continue; }
-        if (shell_signed() && [n hasPrefix:@"arm64ec"]) continue;  // nothing in there is signed, and the helper programs are here for ARM64 too
+        if ([n hasPrefix:@"arm64ec"] && !signed_64bit()) continue;  // the helper programs are here for ARM64 too
+        if (marked && ![n hasPrefix:@"i386"]) from = [marked stringByAppendingPathComponent:[@"own" stringByAppendingPathComponent:n]];
         [fm createDirectoryAtPath:here withIntermediateDirectories:YES attributes:nil error:nil];
         NSSet *mine = [NSSet setWithArray:[fm contentsOfDirectoryAtPath:from error:nil]];
         NSString *direct3d12 = [files stringByAppendingPathComponent:[n hasPrefix:@"i386"] ? @"lib/wine/vkd3d-proton/i386-windows" : @"lib/wine/vkd3d-proton/aarch64-windows"];
-        for (NSString *f in has_direct3d12() ? [fm contentsOfDirectoryAtPath:direct3d12 error:nil] : nil) valve += !symlink([direct3d12 stringByAppendingPathComponent:f].fileSystemRepresentation, [here stringByAppendingPathComponent:f].fileSystemRepresentation);
+        if (shell_signed() && ![n hasPrefix:@"i386"]) direct3d12 = marked ? [marked stringByAppendingPathComponent:@"proton/vkd3d-proton/aarch64-windows"] : [own stringByAppendingPathComponent:@"prepared/lib/wine/vkd3d-proton/aarch64-windows"];
+        for (NSString *f in has_direct3d12() ? [fm contentsOfDirectoryAtPath:direct3d12 error:nil] : nil) if ([f.pathExtension isEqual:@"dll"]) valve += !symlink([direct3d12 stringByAppendingPathComponent:f].fileSystemRepresentation, [here stringByAppendingPathComponent:f].fileSystemRepresentation);
         for (NSString *f in mine) ours += !symlink([from stringByAppendingPathComponent:f].fileSystemRepresentation, [here stringByAppendingPathComponent:f].fileSystemRepresentation);
         // Each file of Valve's holds the code for ARM programs and that for x64 ones. Those for 32-bit programs are apart.
         NSString *valves = [files stringByAppendingPathComponent:[n hasPrefix:@"i386"] ? @"lib/wine/i386-windows" : @"lib/wine/aarch64-windows"];
         if (shell_signed() && ![n hasPrefix:@"i386"]) valves = [own stringByAppendingPathComponent:@"prepared/lib/wine/aarch64-windows"];  // the same with their code signed
+        if (marked) valves = [marked stringByAppendingPathComponent:[n hasPrefix:@"i386"] ? @"proton/i386-windows" : @"proton/aarch64-windows"];
         for (NSString *f in [fm contentsOfDirectoryAtPath:valves error:nil])
             if (![mine containsObject:f] && ![without containsObject:f]) valve += !symlink([valves stringByAppendingPathComponent:f].fileSystemRepresentation, [here stringByAppendingPathComponent:f].fileSystemRepresentation);
     }
+    if (marked) link_signed_code(to);
     probe_log("windows: %d files of Proton's and %d of ours", valve, ours);
     return to;
 }
@@ -87,14 +99,29 @@ static void link_files(NSString *from, NSString *to, NSArray *kinds) {
         [fm createSymbolicLinkAtPath:at withDestinationPath:[from stringByAppendingPathComponent:f] error:nil];
     }
 }
+static NSString *windows;  // the folder that the program is started from
 static void link_proton(NSString *proton, NSString *prefix) {
+    NSFileManager *fm = NSFileManager.defaultManager;
     NSString *files = [proton.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"files"], *to = [prefix stringByAppendingPathComponent:@"drive_c/windows"];
     for (NSString *from in @[@"share/fonts", @"share/wine/fonts"])
         link_files([files stringByAppendingPathComponent:from], [to stringByAppendingPathComponent:@"Fonts"], @[@"ttf", @"ttc", @"otf", @"fon"]);
-    link_files([files stringByAppendingPathComponent:@"lib/wine/icu/aarch64-windows"], [to stringByAppendingPathComponent:@"system32"], @[@"dll"]);
+    NSString *marked = shell_standalone() ? signed_files([files stringByAppendingPathComponent:@"lib/wine"]) : nil;
+    link_files(marked ? [marked stringByAppendingPathComponent:@"proton/icu/aarch64-windows"] : [files stringByAppendingPathComponent:@"lib/wine/icu/aarch64-windows"], [to stringByAppendingPathComponent:@"system32"], @[@"dll"]);
     link_files([files stringByAppendingPathComponent:@"lib/wine/icu/i386-windows"], [to stringByAppendingPathComponent:@"syswow64"], @[@"dll"]);
+    // The side-by-side folder holds copies, whose code is not signed. system32 is still empty before a game's first start.
+    NSString *sides = [to stringByAppendingPathComponent:@"winsxs"], *system = [windows stringByAppendingPathComponent:signed_64bit() ? @"arm64ec-windows" : @"aarch64-windows"];
+    for (NSString *side in shell_signed() ? [fm contentsOfDirectoryAtPath:sides error:nil] : nil) {
+        if (![side hasPrefix:@"arm64"] && ![side hasPrefix:@"amd64"]) continue;
+        NSString *here = [sides stringByAppendingPathComponent:side];
+        for (NSString *f in [fm contentsOfDirectoryAtPath:here error:nil]) {
+            NSString *at = [here stringByAppendingPathComponent:f];
+            NSString *name = [side containsString:@"common-controls"] && [f isEqual:@"comctl32.dll"] ? @"comctl32_v6.dll" : f;
+            if (![f.pathExtension isEqual:@"dll"] || [fm destinationOfSymbolicLinkAtPath:at error:nil] || ![fm fileExistsAtPath:[system stringByAppendingPathComponent:name]]) continue;
+            [fm removeItemAtPath:at error:nil];
+            [fm createSymbolicLinkAtPath:at withDestinationPath:[@"../../system32" stringByAppendingPathComponent:name] error:nil];
+        }
+    }
     // Proton's Mono, for .NET programs, where Madeira looks for one
-    NSFileManager *fm = NSFileManager.defaultManager;
     NSString *monos = [files stringByAppendingPathComponent:@"share/wine/mono"], *here = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"WineMono"];
     for (NSString *n in [fm contentsOfDirectoryAtPath:monos error:nil]) {
         if (![n hasPrefix:@"wine-mono-"]) continue;
@@ -176,7 +203,6 @@ static bool make_prefix(NSString *proton, NSString *prefix, NSString *library) {
     }
     return true;
 }
-static NSString *windows;  // the folder that the program is started from
 bool game_start(NSString *prefix, NSString *program, NSString *arguments, NSString *start_in, char *const env[], void *client, void (*over)(int code)) {
     if (!load()) return false;
     bool (*start)(const char *, const char *, const char *, const char *, const char *, char *const *, void *, void (*)(const char *, ...), void (*)(int)) = dlsym(lib, "windows_start");
@@ -242,8 +268,10 @@ static bool test_space(void) {
     return false;
 }
 static void finish_test_setup(NSString *documents) {
+#ifndef PUBLIC_ONLY
     extern void shell_leave_debugger(void);
     if (![NSFileManager.defaultManager fileExistsAtPath:[documents stringByAppendingPathComponent:@"debugger.txt"]]) shell_leave_debugger();
+#endif
 }
 // The engine also reports asynchronous startup errors through this callback.
 static void test_ended(int code) {
@@ -270,7 +298,7 @@ bool game_test(void) {
         return true;
     }
     NSString *proton = nil, *prefix = [documents stringByAppendingPathComponent:@"windows-test"];
-    NSString *common = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"home/Library/Application Support/Steam/steamapps/common"];
+    NSString *common = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:[shell_folder(@"home") stringByAppendingString:@"/Library/Application Support/Steam/steamapps/common"]];
     for (NSString *n in [NSFileManager.defaultManager contentsOfDirectoryAtPath:common error:nil])
         if ([n hasPrefix:@"Proton"] && !windows) windows = put_together(proton = [NSString stringWithFormat:@"%@/%@/proton", common, n]);
     if (proton && !make_prefix(proton, prefix, nil)) {
@@ -291,6 +319,7 @@ bool game_test(void) {
         for (int i = 0; i < n; ++i) free(given[i]);
         return true;
     }
+    if (proton) windows = put_together(proton);  // whether there is Direct3D 12 is known only now
     if (!game_start(prefix, line[0], arguments, line[2], proton ? with_settings(proton, given, arguments, nil) : given, NULL, test_ended))
         probe_log("windows: test launch request rejected");
     return true;
@@ -307,7 +336,7 @@ static NSString *windows_path(NSString *path, NSString *library) {
     return [in ? @"C:\\Program Files (x86)\\Steam" : @"Z:" stringByAppendingString:[in ? [path substringFromIndex:library.length] : path stringByReplacingOccurrencesOfString:@"/" withString:@"\\"]];
 }
 // A game's own Steam library (ValveLoad.m). On a Mac it is in the game's process and reaches Steam through shared memory; so it does here.
-extern void *valve_load(const char *name);
+extern void *valve_load(const char *name), *valve_symbol(const char *library, const char *name), *valve_segment(const char *library, const char *segment, unsigned long *size);
 static void *(*create_interface)(const char *version, int *error);
 static void *steamclient;
 // Steam's library reads the numbers of its game and of its process once, when it is loaded. That is before there is a game, so it gets two numbers that
@@ -321,9 +350,11 @@ static void find_numbers(const char *library, const char *bundled) {
         const char *name = strrchr(_dyld_get_image_name(i), '/');
         if (name && !strcmp(name + 1, shell_signed() ? bundled : library) && strstr(_dyld_get_image_name(i), shell_signed() ? "/Frameworks/" : "/clones/Game/")) h = (void *)_dyld_get_image_header(i);
     }
-    for (int s = 0; h && s < 2; s++) {
+    for (int s = 0; s < 2; s++) {
         unsigned long size = 0;
-        uint32_t *p = (void *)getsegmentdata(h, s ? "__DATA_DIRTY" : "__DATA", &size);
+        const char *segment = s ? "__DATA_DIRTY" : "__DATA";
+        uint32_t *p = valve_segment(bundled, segment, &size);
+        if (!p && h) p = (void *)getsegmentdata(h, segment, &size);
         for (unsigned long n = 0; p && n < size / 4; n++) {
             if (p[n] == app_number.stand_in && app_number.count < 16) app_number.at[app_number.count++] = p + n;
             if (p[n] == process_number.stand_in && process_number.count < 16) process_number.at[process_number.count++] = p + n;
@@ -335,7 +366,7 @@ static void load_steam(void) {
     snprintf(text, sizeof text, "%u", app_number.stand_in);
     setenv("SteamAppId", text, 1);
     loading = true;
-    if ((steamclient = valve_load("gameclient.dylib"))) create_interface = dlsym(steamclient, "CreateInterface");
+    if ((steamclient = valve_load("gameclient.dylib"))) create_interface = valve_symbol("gameclient.dylib", "CreateInterface");
     loading = false;
     unsetenv("SteamAppId");
     find_numbers("steamclient.dylib", "gameclient.dylib");
@@ -349,10 +380,10 @@ static void set_numbers(uint32_t app, uint32_t process) {
 }
 // What a game needs is loaded when Steam starts, while a debugger is there to approve code (App.m).
 void game_prepare(void) {
-    if (shell_signed() && !prepared_windows()) return;
+    if (shell_signed() && !shell_standalone() && !prepared_windows()) return;
     // Steam has the install scripts of Windows games run by a program of its own from this folder, and writes what it is to do beside it.
     NSFileManager *fm = NSFileManager.defaultManager;
-    NSString *legacy = valve_for_windows(), *to = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"home/Steam/legacycompat"];
+    NSString *legacy = valve_for_windows(), *to = [@(getenv("STEAM_BASE_FOLDER")) stringByAppendingPathComponent:@"legacycompat"];
     [fm createDirectoryAtPath:to withIntermediateDirectories:YES attributes:nil error:nil];
     for (NSString *f in [fm contentsOfDirectoryAtPath:legacy error:nil]) {
         const char *at = [to stringByAppendingPathComponent:f].fileSystemRepresentation;
@@ -360,8 +391,10 @@ void game_prepare(void) {
         clonefile([legacy stringByAppendingPathComponent:f].fileSystemRepresentation, at, CLONE_NOFOLLOW);
     }
     prepare_windows();
+#ifndef PUBLIC_ONLY
     const char *code = getenv("WINE_IOS_JIT_SIZE");  // set by Windows once it has its memory for code
     note_to_share("Windows games: %zu MB for their code", code ? (size_t)strtoul(code, NULL, 16) >> 20 : 0);
+#endif
     load_steam();
 }
 static void *slot(void *object, int n) { return (*(void ***)object)[n]; }
@@ -468,11 +501,13 @@ static bool run(char *const argv[], char *const env[], const char *folder, void 
     NSString *prefix = [data ? @(data) : [NSString stringWithFormat:@"%@/steamapps/compatdata/%s", library, id] stringByAppendingPathComponent:@"pfx"];
     NSString *steam = [prefix stringByAppendingPathComponent:@"drive_c/Program Files (x86)/Steam"], *apps = [steam stringByAppendingPathComponent:@"steamapps"];
     if (!make_prefix(@(argv[0]), prefix, library)) return false;
-    // Without the unlock only 32-bit programs run (fexwasm), and the one for install scripts is not. Steam asks for it again at the next start.
-    if (shell_signed() && !evaluator && !link && !is_32bit(program)) {
-        tell(@"This game needs the unlock", @"Steam runs without JIT now, and 64-bit Windows games can't run that way yet. Close DroidDeck, open it again and start Steam with JIT.", nil, nil);
+#ifndef PUBLIC_ONLY
+    // The program for install scripts does not run without the unlock. Steam asks for it again at the next start.
+    if (!signed_64bit() && !evaluator && !link && !is_32bit(program)) {
+        tell(@"This game needs the unlock", @"Steam runs without JIT now, and 64-bit Windows games can't run that way yet. Close " APP_NAME ", open it again and start Steam with JIT.", nil, nil);
         return false;
     }
+#endif
     if (evaluator && (shell_signed() || ran_before([NSString stringWithFormat:@"%@/legacycompat/evaluatorscript_%s.vdf", library, id], prefix))) {
         probe_log("game: its install script %s", shell_signed() ? "is left out" : "has run already");
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ over(0); });
@@ -538,7 +573,7 @@ static void tell(NSString *title, NSString *message, NSString *button, void (^ac
 }
 // Rare: the last game left something behind that only a new start of the app clears.
 static void ask_to_close(void) {
-    tell(@"The game can't start", @"The last game didn't close completely. Close DroidDeck and open it again, then you can play.", @"Close DroidDeck", ^{ _exit(0); });
+    tell(@"The game can't start", @"The last game didn't close completely. Close " APP_NAME " and open it again, then you can play.", @"Close " APP_NAME, ^{ _exit(0); });
 }
 // The logs of the last game, without the number and the login name of the Steam account. Steam gives a game the name in its settings, which Wine's log lists.
 static void share_logs(void) {
@@ -550,7 +585,7 @@ static void share_logs(void) {
         NSString *s = d ? [[NSString alloc] initWithData:d encoding:NSISOLatin1StringEncoding] : nil;
         s = [s stringByReplacingOccurrencesOfString:@"7656[0-9]{13}|(?<=userdata/)[0-9]+" withString:@"(account)" options:NSRegularExpressionSearch range:NSMakeRange(0, s.length)];
         if (name.length) s = [s stringByReplacingOccurrencesOfString:name withString:@"(name)" options:NSCaseInsensitiveSearch range:NSMakeRange(0, s.length)];
-        NSURL *to = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[@"DroidDeck-" stringByAppendingString:n]]];
+        NSURL *to = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[@APP_NAME "-" stringByAppendingString:n]]];
         if ([[s dataUsingEncoding:NSISOLatin1StringEncoding] writeToURL:to atomically:YES]) [files addObject:to];
     }
     UIActivityViewController *a = [[UIActivityViewController alloc] initWithActivityItems:files applicationActivities:nil];
@@ -560,6 +595,9 @@ static void share_logs(void) {
     [telling.rootViewController presentViewController:a animated:YES completion:nil];
 }
 // Games are at 0x7000000000 and above (Windows.m). iOS gives an app addresses that high, and the memory for a game, only with this right.
+#ifdef PUBLIC_ONLY  // the app is signed with them
+static bool has_right(NSString *name) { return true; }
+#else
 static bool has_right(NSString *name) {
     CFTypeRef (*mine)(CFAllocatorRef) = dlsym(RTLD_DEFAULT, "SecTaskCreateFromSelf");
     CFTypeRef (*get)(CFTypeRef, CFStringRef, CFErrorRef *) = dlsym(RTLD_DEFAULT, "SecTaskCopyValueForEntitlement");
@@ -568,6 +606,7 @@ static bool has_right(NSString *name) {
     if (task) CFRelease(task);
     return !task || [value isEqual:@YES];
 }
+#endif
 // Also for App.m: without the right, a phone with less memory gives Steam's browser too few addresses to start
 bool app_has_memory_right(void) { return has_right(@"com.apple.developer.kernel.increased-memory-limit"); }
 static bool has_room(void) {
@@ -581,7 +620,7 @@ static bool has_room(void) {
               os_proc_available_memory() >> 20, i.max_address, right);
     if (enough_addresses(i.max_address)) return true;
     if (right) tell(@"Games can't run on this device", @"iOS gives apps fewer addresses here than Windows games need. Steam works, games don't.", nil, nil);
-    else tell(@"Games can't run in this install", @"DroidDeck was installed without Apple's \u201cIncreased Memory Limit\u201d right. Steam works without it, games don't.\n\n"
+    else tell(@"Games can't run in this install", @APP_NAME " was installed without Apple's \u201cIncreased Memory Limit\u201d right. Steam works without it, games don't.\n\n"
               "Install the app again with a tool that gives it this right, such as iloader.", nil, nil);
     return false;
 }
@@ -597,7 +636,7 @@ static bool drew(void) {
 static void ended_early(int code) {
     if (evaluator || asked_to_stop || drew()) return;
     note_to_share("the game ended with %d before it drew anything", code);
-    tell(@"The game ended before it showed anything", @"It may not work in DroidDeck yet. The log can show why: share it and add it to an issue on GitLab.", @"Share the log", ^{ share_logs(); });
+    tell(@"The game ended before it showed anything", @"It may not work in " APP_NAME " yet. The log can show why: share it and add it to an issue on GitLab.", @"Share the log", ^{ share_logs(); });
 }
 
 // How many pictures games have drawn so far, for the log

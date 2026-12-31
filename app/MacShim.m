@@ -1,6 +1,7 @@
 // Stand-ins for the macOS functions Steam's Mac client core imports and iOS does not have.
 #import "Absorb.h"
 #import <objc/runtime.h>
+#import <objc/message.h>
 #include <stdarg.h>
 #include "SdlWindows.h"
 
@@ -179,6 +180,27 @@ EX @interface IOBluetoothDevice : MSAbsorb
 @end
 
 // iOS has some Mac classes with fewer methods. A call that would end the app is logged and answered with nil instead.
+#ifdef PUBLIC_ONLY
+// Only Valve's own calls come here (ValveLoad.m), so nothing changes for the rest of the app and for Apple's libraries.
+__attribute__((used)) static bool nobody_answers(Class c, SEL s) {
+    if (class_getMethodImplementation(c, s) != (IMP)_objc_msgForward) return false;
+    Class base = class_isMetaClass(c) ? object_getClass(NSObject.class) : NSObject.class;
+    if (class_getMethodImplementation(c, @selector(forwardInvocation:)) != class_getMethodImplementation(base, @selector(forwardInvocation:))) return false;  // it sends the message on itself
+    shim_hit(sel_getName(s));
+    return true;
+}
+__attribute__((used)) static bool nobody_answers_object(__unsafe_unretained id object, SEL s) { return nobody_answers(object_getClass(object), s); }
+__attribute__((used)) static bool nobody_answers_super(struct objc_super *of, SEL s) { return nobody_answers(class_getSuperclass(of->super_class), s); }
+// The arguments stay as they are for the method.
+#define ASKED_FIRST(name, rest, ask) __attribute__((visibility("default"), naked)) void Z##rest(void) { \
+    __asm__("cbz x0, 1f\n stp x29, x30, [sp, #-224]!\n mov x29, sp\n stp x0, x1, [sp, #16]\n stp x2, x3, [sp, #32]\n stp x4, x5, [sp, #48]\n stp x6, x7, [sp, #64]\n str x8, [sp, #80]\n" \
+            "stp q0, q1, [sp, #96]\n stp q2, q3, [sp, #128]\n stp q4, q5, [sp, #160]\n stp q6, q7, [sp, #192]\n bl _" #ask "\n mov w9, w0\n" \
+            "ldp x0, x1, [sp, #16]\n ldp x2, x3, [sp, #32]\n ldp x4, x5, [sp, #48]\n ldp x6, x7, [sp, #64]\n ldr x8, [sp, #80]\n" \
+            "ldp q0, q1, [sp, #96]\n ldp q2, q3, [sp, #128]\n ldp q4, q5, [sp, #160]\n ldp q6, q7, [sp, #192]\n ldp x29, x30, [sp], #224\n cbnz w9, 2f\n" \
+            "1: b _" #name "\n 2: mov x0, #0\n mov x1, #0\n movi d0, #0\n movi d1, #0\n movi d2, #0\n movi d3, #0\n ret"); }
+ASKED_FIRST(objc_msgSend, bjc_msgSend, nobody_answers_object)
+ASKED_FIRST(objc_msgSendSuper2, bjc_msgSendSuper2, nobody_answers_super)
+#else
 static NSMethodSignature *(*sig_of[2])(id, SEL, SEL);
 static void any_call(id self, SEL c, NSInvocation *i);
 static NSMethodSignature *any_sig(id self, SEL c, SEL s) {
@@ -203,3 +225,4 @@ __attribute__((constructor)) static void guard_unknown_methods(void) {
         method_setImplementation(class_getInstanceMethod(k[n], @selector(forwardInvocation:)), (IMP)any_call);
     }
 }
+#endif

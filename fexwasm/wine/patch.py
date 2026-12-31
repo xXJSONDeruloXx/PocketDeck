@@ -8,7 +8,13 @@ FROM, ROOT = map(pathlib.Path, sys.argv[1:3])
 HERE = pathlib.Path(__file__).resolve().parent.parent
 
 
+changed = set()
+
+
 def change(path, pairs):
+    if path in changed:  # it would undo the first one
+        raise SystemExit(f"{path}: changed in two places")
+    changed.add(path)
     f = ROOT / path
     s = (FROM / path).read_text()
     for old, new in pairs:
@@ -63,6 +69,8 @@ static int fexwasm_key( pthread_key_t *key )
 
 """
 change("build/ntdll-unix/loader_ios.c", [
+    ("    os_log_error( OS_LOG_DEFAULT, \"[Wine ntdll] FATAL: %{public}s\", buf );\n",
+     "    os_log_error( OS_LOG_DEFAULT, \"[Wine ntdll] FATAL: %{public}s\", buf );\n    dprintf( 2, \"fatal: %s\", buf );\n"),
     ("            pthread_key_create(&ios_teb_tls_key, NULL);\n", "            fexwasm_key(&ios_teb_tls_key);\n"),
     ("static void start_main_thread(void)\n{\n", KEY + "static void start_main_thread(void)\n{\n"),
     # A second program has its own data of ntdll. Where files run in place that is an image of its own, as Madeira already has it for programs of another kind.
@@ -94,47 +102,49 @@ extern void *ios_jit_rw_base_global;
 static int fexwasm_plain(void) { return ios_jit_rx_base_global && ios_jit_rx_base_global == ios_jit_rw_base_global; }
 int fexwasm_in_place_only(void) { return fexwasm_plain(); }
 
-/* The libraries with the code of the prepared files, see signed.py. The mark tells which one a file belongs to. */
-static int fexwasm_code( unsigned int mark )
+/* The libraries with the code of the prepared files, see signed.py. The mark tells which one a file belongs to. The system loads them, as the App Store
+   encrypts what is in the files. */
+extern uint32_t _dyld_image_count(void);
+extern const char *_dyld_get_image_name( uint32_t );
+extern const struct mach_header *_dyld_get_image_header( uint32_t );
+static struct { const char *code; unsigned int mark; } fexwasm_libs[4];
+static int fexwasm_lib_count;
+/* Called by Windows.m before a program starts, so that the system never loads a library inside one of Wine's locks. */
+void fexwasm_load_code(void)
 {
-    static struct { int fd; unsigned int mark; } libs[4];
-    static int count = -1;
+    const char *path = getenv( "WINE_SIGNED_CODE" );
+    char name[1024], file[1024], loaded[1024];
+    unsigned int n;
+
+    if (fexwasm_lib_count) return;
+    for (; path && *path && fexwasm_lib_count < 4; path += strcspn( path, ":" ), path += *path == ':')
+    {
+        snprintf( name, sizeof name, "%.*s", (int)strcspn( path, ":" ), path );
+        if (!realpath( name, file )) continue;
+        if (!dlopen( file, RTLD_LAZY | RTLD_LOCAL ))
+        {
+            dprintf( 2, "fexwasm: %s not loaded: %s\\n", name, dlerror() );
+            continue;
+        }
+        for (n = _dyld_image_count(); n--;)
+        {
+            const char *image = _dyld_get_image_name( n );
+
+            if (!image || !realpath( image, loaded ) || strcmp( file, loaded )) continue;
+            fexwasm_libs[fexwasm_lib_count].code = (const char *)_dyld_get_image_header( n );
+            fexwasm_libs[fexwasm_lib_count].mark = *(const unsigned int *)(fexwasm_libs[fexwasm_lib_count].code + 0x3ffc);
+            fexwasm_lib_count++;
+            break;
+        }
+    }
+    dprintf( 2, "fexwasm: %d libraries of signed code\\n", fexwasm_lib_count );
+}
+static const char *fexwasm_code( unsigned int mark )
+{
     int i;
 
-    if (count < 0)
-    {
-        const char *path = getenv( "WINE_SIGNED_CODE" );
-        char name[1024];
-
-        for (count = 0; path && *path && count < 4; path += strcspn( path, ":" ), path += *path == ':')
-        {
-            struct { unsigned int head[8]; unsigned char commands[0x3fe0]; } h;
-            fsignatures_t sign = {0};
-            unsigned int i, at = 0;
-            int fd;
-
-            snprintf( name, sizeof name, "%.*s", (int)strcspn( path, ":" ), path );
-            if ((fd = open( name, O_RDONLY )) < 0) continue;
-            if (pread( fd, &h, sizeof h, 0 ) != sizeof h) { close( fd ); continue; }
-            for (i = 0; i < h.head[4] && at < sizeof h.commands - 16; i++, at += *(unsigned int *)(h.commands + at + 4))
-                if (*(unsigned int *)(h.commands + at) == 0x1d)
-                {
-                    sign.fs_blob_start = (void *)(size_t)*(unsigned int *)(h.commands + at + 8);
-                    sign.fs_blob_size = *(unsigned int *)(h.commands + at + 12);
-                }
-            if (fcntl( fd, F_ADDFILESIGS, &sign ))
-            {
-                dprintf( 2, "fexwasm: signature of %s refused, errno %d\\n", name, errno );
-                close( fd );
-                continue;
-            }
-            libs[count].fd = fd;
-            libs[count++].mark = *(unsigned int *)((char *)&h + 0x3ffc);
-        }
-        dprintf( 2, "fexwasm: %d libraries of signed code\\n", count );
-    }
-    for (i = 0; i < count; i++) if (libs[i].mark == mark) return libs[i].fd;
-    return -1;
+    for (i = 0; i < fexwasm_lib_count; i++) if (fexwasm_libs[i].mark == mark) return fexwasm_libs[i].code;
+    return NULL;
 }
 
 /* Windows makes the code of a file that it moves writable for a while. Signed code has no addresses in it, and could never run again after that, so it stays
@@ -190,8 +200,11 @@ static int fexwasm_in_place( char *base, size_t size, int prot )
 {
     struct file_view *view = find_view( base, 0 );
     const unsigned int *is;
-    int fd;
+    const char *code;
     char *text;
+    vm_address_t to;
+    vm_prot_t now, most;
+    kern_return_t bad;
     mach_vm_address_t at;
     mach_vm_size_t length = 0;
     vm_region_basic_info_data_64_t info;
@@ -200,7 +213,7 @@ static int fexwasm_in_place( char *base, size_t size, int prot )
 
     if (!view || !(view->protect & SEC_IMAGE) || ios_wow_in_window( base )) return (mprotect)( base, size, prot & ~PROT_EXEC );
     is = (const unsigned int *)((const char *)view->base + 0x28);
-    if (is[0] != 0x63734444 /* DDsc */ || (fd = fexwasm_code( is[4] )) < 0)
+    if (is[0] != 0x63734444 /* DDsc */ || !(code = fexwasm_code( is[4] )))
     {
         if (!ios_in_mach_exc) dprintf( 2, "fexwasm: no signed code for %p %s\\n", view->base, ios_pe_module_name( view->base, view->size ));
         return (mprotect)( base, size, prot & ~PROT_EXEC );
@@ -210,13 +223,27 @@ static int fexwasm_in_place( char *base, size_t size, int prot )
     at = (mach_vm_address_t)text;
     if (!mach_vm_region( mach_task_self(), &at, &length, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &count, &object ) &&
         at <= (mach_vm_address_t)text && (info.protection & VM_PROT_EXECUTE)) return 0;
-    if (mmap( text, is[3], PROT_READ | PROT_EXEC, MAP_PRIVATE | MAP_FIXED, fd, is[1] ) == MAP_FAILED)
+    to = (vm_address_t)text;
+    bad = vm_remap( mach_task_self(), &to, is[3], 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, mach_task_self(), (vm_address_t)code + is[1], FALSE,
+                    &now, &most, VM_INHERIT_COPY );
+    if (bad || !(now & VM_PROT_EXECUTE))
     {
-        dprintf( 2, "fexwasm: signed code %x+%x not mapped at %p, errno %d\\n", is[1], is[3], text, errno );
+        dprintf( 2, "fexwasm: signed code %x+%x not mapped at %p, %d\\n", is[1], is[3], text, bad );
         return -1;
     }
     dprintf( 2, "fexwasm: signed code %x+%x at %p\\n", is[1], is[3], text );
     return 0;
+}
+/* A native file without signed code is refused, as Windows refuses one for another processor: the program goes on without it, where a jump into it would
+   end the app without a word. */
+static int fexwasm_refused( const char *base, const struct pe_image_info *info, const UNICODE_STRING *name )
+{
+    const unsigned int *is = (const unsigned int *)(base + 0x28);
+
+    if (!fexwasm_plain() || !info->contains_code || (info->machine != IMAGE_FILE_MACHINE_ARM64 && !info->is_hybrid)) return 0;
+    if (is[0] == 0x63734444 && fexwasm_code( is[4] )) return 0;
+    dprintf( 2, "fexwasm: refused, it has no signed code: %s\\n", name ? debugstr_us( name ) : "?" );
+    return 1;
 }
 
 /* [wow-cpu-pool]: THE WOW64 CPU MODULE RUNS FROM ITS POOL COPY ONLY.
@@ -224,6 +251,9 @@ static int fexwasm_in_place( char *base, size_t size, int prot )
     ("        if (!jit_rx_base || !jit_rw_base)\n        {\n            ERR(\"iOS JIT: no pool, cannot make",
      "        if (fexwasm_plain()) return fexwasm_in_place( base, size, unix_prot );\n"
      "        if (!jit_rx_base || !jit_rw_base)\n        {\n            ERR(\"iOS JIT: no pool, cannot make"),
+    ("    status = map_image_into_view( view, nt_name, unix_fd, image_info, machine, shared_fd, needs_close );\n",
+     "    status = map_image_into_view( view, nt_name, unix_fd, image_info, machine, shared_fd, needs_close );\n"
+     "    if (!status && fexwasm_refused( view->base, image_info, nt_name )) status = STATUS_INVALID_IMAGE_FORMAT;\n"),
     # The end of a program.
     ("        dprintf( 2, \"[wow-window] slot %d B=%p released (owner peb=%p exited); torn down when the \"\n",
      "        fexwasm_end( (void *)base, 0 ),\n        dprintf( 2, \"[wow-window] slot %d B=%p released (owner peb=%p exited); torn down when the \"\n"),
@@ -352,6 +382,12 @@ change("build/ntdll-unix/signal_arm64_ios.c", [
      "                if (!thread_get_state( thread, ARM_EXCEPTION_STATE64, (thread_state_t)&why, &size ) &&\n"
      "                    why.__esr >> 26 == 0x24 && (why.__esr & 0x40) && fexwasm_serve( (void *)fault_addr )) handled = 1;\n"
      "            }\n"),
+    # Nothing here asks a debugger for anything
+    ("        if (!mapped) {\n            ERR(\"page0: trying debugger", "        if (0) {\n            ERR(\"page0: trying debugger"),
+    ("        dprintf(2, \"[brk-f00d] skipped stray StikDebug BRK at pc=%p (si_code=%d)\\n\",\n                (void *)PC_sig( context ), siginfo->si_code);\n", ""),
+    ("                        : binsn == 0xd43e01a0 ? \"StikDebug-protocol(0xf00d)\" : \"other\");\n", "                        : \"other\");\n"),
+    # A name in the log that Apple does not publish
+    ('    if (strstr(sym, "__ulock_wait"))        return "ulock_wait(futex)";\n', '    if (strstr(sym, "ulock_wait"))          return "ulock_wait(futex)";\n'),
 ])
 
 # Memory that the GPU may write to, and the commands that make it do so. What is write-combined goes to the GPU only.
@@ -377,6 +413,27 @@ change("dxmt/src/winemetal/unix/winemetal_unix.c", [
     ("                                  deallocator:NULL];\n  } else {\n    buffer = [device newBufferWithLength:info->length",
      "                                  deallocator:both ? ^(void *at, NSUInteger size) { fexwasm_shared(at, size, 0); } : NULL];\n"
      "  } else {\n    buffer = [device newBufferWithLength:info->length"),
+    # An event that Direct3D 11 shares goes by a port, for which Metal has private calls. Both ends are in this process, so a port of our own stands for it.
+    ("@protocol MTLDeviceSPI <MTLDevice>\n\n- (id<MTLSharedEvent>)newSharedEventWithMachPort:(mach_port_t)machPort;\n\n@end\n\n"
+     "@interface MTLSharedEventHandle ()\n\n- (mach_port_t)eventPort;\n\n@end\n",
+     "static NSMutableDictionary *shared_events;\nstatic pthread_mutex_t shared_events_lock = PTHREAD_MUTEX_INITIALIZER;\n"),
+    ("  MTLSharedEventHandle *handle = [event newSharedEventHandle];\n  mach_port_t port = [handle eventPort];\n",
+     "  mach_port_t port = MACH_PORT_NULL;\n"
+     "  if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &port) != KERN_SUCCESS) return STATUS_UNSUCCESSFUL;\n"
+     "  mach_port_insert_right(mach_task_self(), port, port, MACH_MSG_TYPE_MAKE_SEND);\n"
+     "  pthread_mutex_lock(&shared_events_lock);\n  if (!shared_events) shared_events = [[NSMutableDictionary alloc] init];\n"
+     "  [shared_events setObject:event forKey:[NSNumber numberWithUnsignedInt:port]];\n  pthread_mutex_unlock(&shared_events_lock);\n"),
+    ("  \n  // The eventPort method returns a send right that's owned by the handle.\n"
+     "  // We need to add our own send right since we're keeping the port but releasing the handle.\n"
+     "  // This increments the send right count so the port remains valid.\n"
+     "  mach_port_mod_refs(mach_task_self(), port, MACH_PORT_RIGHT_SEND, 1);\n  \n  params->ret_mach_port = port;\n  [handle release];\n",
+     "  params->ret_mach_port = port;\n"),
+    ("  id<MTLDevice> device = (id<MTLDevice>)params->device;\n  id<MTLDeviceSPI> deviceSPI = (id<MTLDeviceSPI>)device;\n"
+     "  params->ret_event = (obj_handle_t)metal_owned([deviceSPI newSharedEventWithMachPort:params->mach_port]);\n",
+     "  pthread_mutex_lock(&shared_events_lock);\n"
+     "  id<MTLSharedEvent> event = [[shared_events objectForKey:[NSNumber numberWithUnsignedInt:params->mach_port]] retain];\n"
+     "  pthread_mutex_unlock(&shared_events_lock);\n"
+     "  params->ret_event = (obj_handle_t)metal_owned(event);\n"),
 ])
 
 W = "FEX/Source/Windows/WOW64/"
@@ -389,9 +446,22 @@ change(W + "CMakeLists.txt", [
 ])
 forget = "  WebCpu::Forget(Address, Size);\n"
 change(W + "Module.cpp", [
+    ("  *Exception = FEX::Windows::HandleGuestException(Fault, *Exception, WowContext.Eip, WowContext.Eax, WowContext.Ecx);\n",
+     "  *Exception = FEX::Windows::HandleGuestException(Fault, *Exception, WowContext.Eip, WowContext.Eax, WowContext.Ecx);\n"
+     "  if (Exception->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && WowContext.Eip < 0x10000) { // a jump there: Core.cpp\n"
+     "    Exception->NumberParameters = 2;\n    Exception->ExceptionInformation[0] = EXCEPTION_EXECUTE_FAULT;\n"
+     "    Exception->ExceptionInformation[1] = WowContext.Eip;\n  }\n"),
     ("    FEXCore::DualMap::WriteOffset = static_cast<int64_t>(rw - rx);\n",
      "    FEXCore::DualMap::WriteOffset = static_cast<int64_t>(rw - rx);\n    FEXCore::Allocator::ios_fex_plain = rw == rx;\n"),
-    ("void BTCpuProcessInit() {\n", '#include "fexwasm/wine/WebCpu.inc"\n\nvoid BTCpuProcessInit() {\n'),
+    ("void BTCpuProcessInit() {\n", '#include "Interface/Core/Pieces/pieces.h"\n#include "fexwasm/wine/WebCpu.inc"\n\nvoid BTCpuProcessInit() {\n'),
+    ("  CTX->InitCore();\n  Context::HandlerConfig.emplace(*CTX);\n",
+     '  if (const char* On = getenv("FEXPIECES"); On && (*On == \'1\' || *On == \'2\')) {\n    pieces::dump = *On == \'2\';\n    pieces::say = [](const char* Line) { IosRawReport("E [fexwasm] {}", Line); };\n'
+     '    if (!pieces::start(false)) {\n      IOS_WOW64_REPORT_AND_DIE("[fexwasm] the pieces have no memory");\n    }\n'
+     '    IosRawReport("E [fexwasm] guest code runs from pieces");\n  }\n  CTX->InitCore();\n  Context::HandlerConfig.emplace(*CTX);\n'),
+    ("  if (BTCpuResetToConsistentStateImpl(Ptrs)) {\n",
+     "  auto* const Host = Ptrs->ContextRecord;\n  const pieces::Machine Machine {reinterpret_cast<uint64_t*>(Host->X), reinterpret_cast<uint64_t*>(&Host->Sp), reinterpret_cast<uint64_t*>(&Host->Pc),\n                                 reinterpret_cast<uint32_t*>(&Host->Cpsr), Host->V};\n  if (pieces::active()) {\n    const uint64_t Pc = Host->Pc;\n    const bool Ours = pieces::toCode(Machine);\n    if (static std::atomic<uint64_t> Faults; pieces::say) {\n      if (const uint64_t N = ++Faults; N <= 8 || !(N & (N - 1))) {\n        IosRawReport(\"E [fexwasm] fault {}: code {:#x} at {:#x}, for FEX {:#x}, ours {}, word {:#x}\", N, static_cast<uint32_t>(Ptrs->ExceptionRecord->ExceptionCode), Pc, Host->Pc, Ours,\n                     pieces::contains(Host->Pc) ? *reinterpret_cast<const uint32_t*>(Host->Pc) : 0);\n      }\n    }\n  }\n"
+     "  if (BTCpuResetToConsistentStateImpl(Ptrs)) {\n    if (pieces::active()) {\n      pieces::toPiece(Machine);\n"
+     "    }\n"),
     ("  TLS.CachedCallRetSp() = TLS.ThreadState()->CurrentFrame->State.callret_sp;\n\n  Context::ScopedJITContextLock Lk {TLS};\n",
      "  TLS.CachedCallRetSp() = TLS.ThreadState()->CurrentFrame->State.callret_sp;\n\n  if (WebCpu::Active()) {\n    Context::LockJITContext(TLS);\n"
      "    WebCpu::Simulate(TLS, GetFrontendThreadData(TLS.ThreadState())->Web);\n  }\n  Context::ScopedJITContextLock Lk {TLS};\n"),
@@ -403,11 +473,73 @@ change(W + "Module.cpp", [
      "void BTCpuNotifyMemoryFree(void* Address, SIZE_T Size, ULONG FreeType, BOOL After, ULONG Status) {\n" + forget),
     ("void BTCpuNotifyUnmapViewOfSection(void* Address, BOOL After, ULONG Status) {\n",
      "void BTCpuNotifyUnmapViewOfSection(void* Address, BOOL After, ULONG Status) {\n  WebCpu::Forget(Address, 0);\n"),
-    ("  uint32_t IosSyscallDepth {};\n};\n", "  uint32_t IosSyscallDepth {};\n  struct WebCpuThread* Web {};\n};\n"),
+    # A thread that was moved to other code while it waited: an odd address is that of a cell
+    ("struct IosSyscallResume {\n", '#include "Interface/Core/Pieces/pieces.h"\nstruct IosSyscallResume {\n'),
+    ("    return {DispatcherSP, ResumeAt};\n", "    return {DispatcherSP, pieces::active() ? pieces::cell(ResumeAt) + 1 : ResumeAt};\n"),
+    ('      "mov x16, x1;"\n      "mov x1, #0;"\n      "br x16;"\n',
+     '      "mov x16, x1;"\n      "mov x1, #0;"\n      "tbnz x16, #0, 2f;"\n      "br x16;"\n      "2:;"\n      "sub x29, x16, #1;"\n      "ldr x17, [x29];"\n      "br x17;"\n'),
+    ("  uint32_t IosSyscallDepth {};\n};\n","  uint32_t IosSyscallDepth {};\n  struct WebCpuThread* Web {};\n};\n"),
     ("    std::this_thread::sleep_for(std::chrono::seconds(StartupSleep()));\n  }\n}\n",
      "    std::this_thread::sleep_for(std::chrono::seconds(StartupSleep()));\n  }\n  WebCpu::ProcessInit();\n}\n"),
     ("  delete GetFrontendThreadData(ThreadState);\n", "  WebCpu::ThreadTerm(GetFrontendThreadData(ThreadState)->Web);\n  delete GetFrontendThreadData(ThreadState);\n"),
     ("void BTCpuNotifyMemoryDirty(void* Address, SIZE_T Size) {\n", "void BTCpuNotifyMemoryDirty(void* Address, SIZE_T Size) {\n" + forget),
+])
+
+# The module for 64-bit programs, with pieces
+A = "FEX/Source/Windows/ARM64EC/"
+change(A + "CMakeLists.txt", [
+    ("  target_link_options(arm64ecfex PRIVATE -static)\n", "  target_link_options(arm64ecfex PRIVATE -static -Wl,--section-alignment,65536)\n"),
+    ('target_include_directories(arm64ecfex PRIVATE\n', 'target_include_directories(arm64ecfex PRIVATE\n  "${CMAKE_SOURCE_DIR}/FEXCore/Source"\n'),
+])
+# Wine resolves an import to the ARM code itself. Where files run in place that lies inside ntdll, and the table has nothing for it.
+change(A + "Module.S", [
+    ("  ldr w11, [x17, x16, lsl #2]\n  add x11, x11, x9\n", "  ldr w17, [x17, x16, lsl #2]\n  cbz w17, end\n  add x11, x17, x9\n"),
+    # GetProcAddress gives the x64 stub of a function, the same bytes in every file: mov rax,rsp; mov [rax+32],rbx; push rbp; pop rbp; jmp <ARM code>
+    ("end:\n  ret\n", "end:\n  ldr x16, [x11]\n  movz x17, #0x8b48\n  movk x17, #0x48c4, lsl #16\n  movk x17, #0x5889, lsl #32\n  movk x17, #0x5520, lsl #48\n"
+     "  cmp x16, x17\n  b.ne 1f\n  ldursw x16, [x11, #10]\n  add x11, x11, x16\n  add x11, x11, #14\n  b \"CheckCall\"\n"
+     # which may be a jump to another file: jmp [rip+n], and two zeros
+     "1:\n  lsr x17, x16, #48\n  cbnz x17, 2f\n  movz x17, #0x25ff\n  cmp w17, w16, uxth\n  b.ne 2f\n  ldursw x16, [x11, #2]\n  add x11, x11, x16\n"
+     "  ldur x11, [x11, #6]\n  b \"CheckCall\"\n2:\n  ret\n"),
+])
+change(A + "Module.cpp", [
+    ('#include "Windows/Common/SHMStats.h"\n', '#include "Windows/Common/SHMStats.h"\n#include "Interface/Core/Pieces/pieces.h"\n'),
+    ("  CTX->InitCore();\n  Exception::HandlerConfig.emplace(*CTX);\n",
+     '  if (const char* On = getenv("FEXPIECES"); On && (*On == \'1\' || *On == \'2\')) {\n    pieces::dump = *On == \'2\';\n'
+     '    pieces::say = [](const char* Line) { LogMan::Msg::EFmt("[fexwasm] {}", Line); };\n'
+     '    IosEcReturnWithRet = 0;     // a return comes in by the dispatcher\n    IosCallRetStackElided = 1;  // its register is one of pieces.cpp\n'
+     '    if (!pieces::start(true)) {\n      LogMan::Msg::EFmt("[fexwasm] the pieces have no memory");\n      return STATUS_NO_MEMORY;\n    }\n'
+     '    LogMan::Msg::EFmt("[fexwasm] guest code runs from pieces");\n  }\n  CTX->InitCore();\n  Exception::HandlerConfig.emplace(*CTX);\n'),
+    ("  Args->Rec = FEX::Windows::HandleGuestException(Fault, Rec, Args->Context.Pc, Args->Context.X8, Args->Context.X0);\n",
+     "  Args->Rec = FEX::Windows::HandleGuestException(Fault, Rec, Args->Context.Pc, Args->Context.X8, Args->Context.X0);\n"
+     "  if (Args->Rec.ExceptionCode == EXCEPTION_ACCESS_VIOLATION && Args->Context.Pc < 0x10000) { // a jump there: Core.cpp\n"
+     "    Args->Rec.NumberParameters = 2;\n    Args->Rec.ExceptionInformation[0] = EXCEPTION_EXECUTE_FAULT;\n"
+     "    Args->Rec.ExceptionInformation[1] = Args->Context.Pc;\n  }\n"),
+    # ReservedForPerf of the TEB, which nothing else uses: by it Wine tells a trap of the program's from one of native code (signal_arm64_ios.c in wine/changes.py)
+    ("  CPUArea.DispatcherLoopTopEnterEC() = EnterEC;\n", "  CPUArea.DispatcherLoopTopEnterEC() = pieces::enterEc(0, EnterEC);\n"
+     "  if (pieces::active()) {\n    *reinterpret_cast<const uint64_t**>(reinterpret_cast<uintptr_t>(IOSLoadTEB()) + 0x1750) = pieces::range();\n  }\n"),
+    ("  CPUArea.DispatcherLoopTopEnterECFillSRA() = EnterECFillSRA;\n", "  CPUArea.DispatcherLoopTopEnterECFillSRA() = pieces::enterEc(1, EnterECFillSRA);\n"),
+    ("    Cont = ResetToConsistentStateImpl(CPUArea, Exception, GuestContext, NativeContext);\n",
+     "    const pieces::Machine Machine {reinterpret_cast<uint64_t*>(NativeContext->X), reinterpret_cast<uint64_t*>(&NativeContext->Sp),\n"
+     "                                   reinterpret_cast<uint64_t*>(&NativeContext->Pc), reinterpret_cast<uint32_t*>(&NativeContext->Cpsr), NativeContext->V};\n"
+     "    if (pieces::active()) {\n      pieces::toCode(Machine);\n    }\n"
+     "    Cont = ResetToConsistentStateImpl(CPUArea, Exception, GuestContext, NativeContext);\n"
+     "    if (Cont && pieces::active()) {\n      pieces::toPiece(Machine);\n    }\n"),
+    ("          __builtin___clear_cache(reinterpret_cast<char*>(SmcPc), reinterpret_cast<char*>(SmcPc) + 4);\n",
+     "          if (pieces::active()) {\n            pieces::changed(reinterpret_cast<void*>(SmcPc), 4);\n          } else {\n"
+     "            __builtin___clear_cache(reinterpret_cast<char*>(SmcPc), reinterpret_cast<char*>(SmcPc) + 4);\n          }\n"),
+])
+
+# A program that jumps to a low address gets its access violation from FEX's own code for that. FEX would jump to address 0 itself: that ends the app without
+# the unlock, and in a 64-bit program it looks like native code that did it.
+change("FEX/FEXCore/Source/Interface/Core/Core.cpp", [
+    ("    LogMan::Msg::IFmt(\"[iOS] CompileBlock: REFUSING low/invalid RIP={:#x}\", GuestRIP);\n    return 0;\n",
+     "    LogMan::Msg::IFmt(\"[iOS] CompileBlock: REFUSING low/invalid RIP={:#x}\", GuestRIP);\n"
+     "    Frame->State.rip = GuestRIP;\n    return Frame->Pointers.GuestSignal_SIGSEGV;\n"),
+])
+change("FEX/FEXCore/Source/Interface/Core/JIT/JIT.cpp", [
+    ("      HostCode = static_cast<Context::ContextImpl*>(Thread->CTX)->CompileBlock(Frame, GuestRip, 0);\n",
+     "      HostCode = static_cast<Context::ContextImpl*>(Thread->CTX)->CompileBlock(Frame, GuestRip, 0);\n"
+     "      if (HostCode == Frame->Pointers.GuestSignal_SIGSEGV) return HostCode; // not to be linked: it takes the address from the state\n"),
 ])
 
 # An MMX register's upper half is not always clear: movdq2q and pmaddwd leave something there.
@@ -429,6 +561,13 @@ change("FEX/FEXCore/include/FEXCore/Utils/AllocatorHooks.h", [
     ("extern uintptr_t ios_fex_jit_pool_rx;\n", "extern uintptr_t ios_fex_jit_pool_rx;\ninline bool ios_fex_plain;\n"),
 ])
 
+# What Apple does not publish and an app in its store may not name. public.m replaces the functions; these are Objective-C, which has no such way.
+# Madeira's settings for a pointer on an iPhone are both off here.
+f = ROOT / "app/Madeira/PhonePointer.m"
+s = "void madeira_phone_pointer_setup(void) {}\nconst char *madeira_phone_pointer_status(void) { return \"not used\"; }\n"
+if f.read_text() != s:
+    f.write_text(s)
+
 # Windows.m of the app
 def app():
     f = pathlib.Path("/ours/Windows.m")
@@ -445,7 +584,8 @@ def app():
         ("static void code_pool_empty(void) {\n", "static void code_pool_empty(void) {\n"
          "    if (run == writable) { mmap(run, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE | MAP_FIXED, -1, 0); return; }\n"),
         ("    setenv(\"MADEIRA_EXE\", program, 1);\n", "    setenv(\"MADEIRA_EXE\", program, 1);\n"
-         "    setenv(\"WINE_SIGNED_CODE\", [NSString stringWithFormat:@\"%@/aarch64-windows/code.dylib:%@/aarch64-windows/proton.dylib\", folder, folder].fileSystemRepresentation, 1);\n"),
+         "    setenv(\"WINE_SIGNED_CODE\", [NSString stringWithFormat:@\"%@/aarch64-windows/code.dylib:%@/aarch64-windows/proton.dylib:%@/arm64ec-windows/code.dylib:%@/prepared/lib/wine/vkd3d-proton/aarch64-windows/code.dylib\", folder, folder, folder, folder].fileSystemRepresentation, 1);\n"
+         "    extern void fexwasm_load_code(void);\n    fexwasm_load_code();\n"),
     ]:
         if t.count(old) != 1:
             raise SystemExit(f"Windows.m: found {t.count(old)} times: {old!r}")

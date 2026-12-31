@@ -1,0 +1,8 @@
+#version 450
+layout(local_size_x = 16) in;
+layout(set = 0, binding = 0) uniform samplerBuffer texels;
+layout(set = 0, binding = 1) buffer Out { vec4 got[]; };
+void main() {
+    int at = int(gl_GlobalInvocationID.x);
+    got[at] = at < textureSize(texels) ? texelFetch(texels, at) : vec4(9);
+}

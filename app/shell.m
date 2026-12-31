@@ -2,6 +2,7 @@
 // the requests below is attached (StikDebug with unlock.js, or jit_host.py on a PC), and starts the rest of the app: app.dylib, from the app itself
 // or, for development, from Documents/dev, so a change there needs no signing (dev.sh).
 #import <UIKit/UIKit.h>
+#include "Name.h"
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -18,7 +19,9 @@
 #include <unistd.h>
 
 #define EX __attribute__((visibility("default")))
+#ifndef PUBLIC_ONLY
 extern int csops(pid_t, unsigned, void *, size_t);
+#endif
 
 static FILE *notes;
 static char last_note[300];
@@ -39,6 +42,7 @@ __attribute__((constructor(101))) static void keep_fixed_place(void) {
 }
 EX size_t fixed_place(uint64_t *at) { *at = fixed_at; return fixed_size; }
 
+#ifndef PUBLIC_ONLY
 // Code that is not signed. From iOS 26 on it runs only from pages that a debugger has written to, so the debugger is asked for each range.
 
 __attribute__((naked, noinline)) static void *ask(void *at, size_t n, const void *from, uint64_t what) {
@@ -58,6 +62,8 @@ EX bool shell_refused(void *context) {
 static void unanswered(int sig, siginfo_t *info, void *context) {
     if (!shell_refused(context)) signal(sig, SIG_DFL);
 }
+#endif
+#ifndef PUBLIC_ONLY
 static bool has_debugger(void) {
     struct kinfo_proc p = {0};
     size_t n = sizeof p;
@@ -205,9 +211,30 @@ static NSString *reach_dyld(void) {
     return redirect(map, my_mmap) && redirect(control, my_fcntl) ? nil : NOT_CHANGED;
 }
 
+#else
+// What @available calls. Xcode's compiler brings it, the others do not.
+EX __attribute__((weak)) int32_t __isPlatformVersionAtLeast(uint32_t platform, uint32_t major, uint32_t minor, uint32_t patch) {
+    return [NSProcessInfo.processInfo isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion){major, minor, patch}];
+}
+// What the rest of the app asks for only when it was unlocked
+EX bool shell_refused(void *context) { return false; }
+EX void *shell_code_up_to(void *at, size_t n, size_t *most, bool fixed, void **writable) { return NULL; }
+EX void *shell_view(const char *path, size_t *size, bool *known) { return NULL; }
+EX void shell_leave_debugger(void) {}
+
+#endif
 // The folder everything is loaded from: this app's own files and links to Valve's.
 static NSString *run_folder;
 EX NSString *own_folder(void) { return run_folder; }
+// One of the app's own libraries. The App Store takes them only as frameworks (app/pack.py), the unlocked app loads a copy.
+EX NSString *own_library(NSString *name) {
+#ifdef PUBLIC_ONLY
+    return [NSBundle.mainBundle.privateFrameworksPath stringByAppendingFormat:@"/%@.framework/%@", name, name];
+#else
+    return [run_folder stringByAppendingFormat:@"/%@.dylib", name];
+#endif
+}
+#ifndef PUBLIC_ONLY
 static bool gather(void) {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *dev = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"dev"];
@@ -221,6 +248,7 @@ static bool gather(void) {
     }
     return true;
 }
+#endif
 // iPhone15,4, iOS 27.3.1 (24C101)
 NSString *shell_device(void) {
     char model[64] = "", build[64] = "";
@@ -235,24 +263,37 @@ void shell_notes(void) {
     rename(log.fileSystemRepresentation, [log.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"shell-before.log"].fileSystemRepresentation);
     notes = fopen(log.fileSystemRepresentation, "a");
     uint32_t flags = 0;
+#ifndef PUBLIC_ONLY
     csops(getpid(), 0, &flags, sizeof flags);
+#endif
     NSDictionary *app = NSBundle.mainBundle.infoDictionary;
-    note("DroidDeck %s on %s, code flags %x", [app[@"CFBundleShortVersionString"] UTF8String], shell_device().UTF8String, flags);
+    note(APP_NAME " %s on %s, code flags %x", [app[@"CFBundleShortVersionString"] UTF8String], shell_device().UTF8String, flags);
 }
+#ifndef PUBLIC_ONLY
 EX bool shell_unlocked(void) { return has_debugger(); }
+#endif
 static bool signed_mode;
 EX bool shell_signed(void) { return signed_mode; }
+// The app that needs no unlock (STANDALONE=1 build.sh): all code comes signed in it, and Valve's files are only data for it.
+EX bool shell_standalone(void) { return [[NSBundle.mainBundle objectForInfoDictionaryKey:@"DDStandalone"] boolValue]; }
+EX bool shell_development(void) { return !shell_standalone() || [[NSBundle.mainBundle objectForInfoDictionaryKey:@"DDDevelopment"] boolValue]; }
+// The folder of that name. "--fresh" gives a development build another one, for tests of a first start beside a home that is in use.
+EX NSString *shell_folder(NSString *name) {
+    return shell_development() && [NSProcessInfo.processInfo.arguments containsObject:@"--fresh"] ? [name stringByAppendingString:@"-fresh"] : name;
+}
 NSString *shell_signed_start(UIWindow *window, NSString *valve, bool prepare) {
+#ifndef PUBLIC_ONLY
     if (has_debugger()) return @"Close the debugger and start DroidDeck again.";
+#endif
     signed_mode = true;
     run_folder = NSBundle.mainBundle.bundlePath;
-    NSString *path = [run_folder stringByAppendingPathComponent:@"app.dylib"];
+    NSString *path = own_library(@"app");
     // Development only: one that is signed too, but not part of the installed app
     NSString *dev = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"dev/signed/app.dylib"];
-    if (!prepare && [NSFileManager.defaultManager fileExistsAtPath:dev]) path = dev;
+    if (!prepare && shell_development() && [NSFileManager.defaultManager fileExistsAtPath:dev]) path = dev;
     void *app = dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL);
     if (!app) return @(dlerror());
-    note("signed mode, debugger absent, %s", prepare ? "preparing libraries" : "launching Steam");
+    note("signed mode, %s", prepare ? "preparing libraries" : "launching Steam");
     if (prepare) {
         void (*stage)(UIWindow *, NSString *) = dlsym(app, "app_stage");
         if (!stage) return @"This build cannot prepare Steam.";
@@ -264,6 +305,7 @@ NSString *shell_signed_start(UIWindow *window, NSString *valve, bool prepare) {
     }
     return nil;
 }
+#ifndef PUBLIC_ONLY
 // With the debugger attached: starts Steam in the window. Returns what is wrong, or nil.
 NSString *shell_start(UIWindow *window, NSString *valve) {
     // StikDebug's own script for all apps does not know CHANGE, but takes additions to itself. It also needs one for approving: it writes 9 hex digits of
@@ -287,3 +329,4 @@ NSString *shell_start(UIWindow *window, NSString *valve) {
     start(window, valve);
     return nil;
 }
+#endif

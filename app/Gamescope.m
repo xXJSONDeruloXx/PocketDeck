@@ -88,6 +88,7 @@ static int frames(double *times, int max) {
     return n;
 }
 // Night mode multiplies the colours of everything in the app. Blur is for the game alone, while something of Steam's is over it. iOS's compositor does both.
+#ifndef PUBLIC_ONLY
 static void filter(CALayer *on, NSString *type, NSString *key, id value, id none, double seconds) {
     NSString *path = [NSString stringWithFormat:@"filters.%@.%@", type, key];
     id now = on.filters.count ? [on valueForKeyPath:path] : nil;
@@ -109,6 +110,40 @@ static void filter(CALayer *on, NSString *type, NSString *key, id value, id none
     [on addAnimation:a forKey:type];
     [CATransaction commit];
 }
+#endif
+#ifdef PUBLIC_ONLY  // iOS's own blur, stopped where it is as strong as asked for
+static UIVisualEffectView *soft;
+static UIViewPropertyAnimator *amount;
+static void blur_game(UIView *v, double part) {
+    if (part <= 0 || soft.superview != v) {
+        [amount stopAnimation:YES]; amount = nil;
+        [soft removeFromSuperview]; soft = nil;
+    }
+    if (part <= 0) return;
+    if (!soft) {
+        soft = [[UIVisualEffectView alloc] initWithEffect:nil];
+        soft.frame = v.bounds;
+        soft.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        soft.userInteractionEnabled = NO;
+        [v addSubview:soft];
+        UIVisualEffectView *on = soft;
+        amount = [[UIViewPropertyAnimator alloc] initWithDuration:1 curve:UIViewAnimationCurveLinear animations:^{ on.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleRegular]; }];
+        amount.pausesOnCompletion = YES;
+    }
+    amount.fractionComplete = MIN(part, 1);
+}
+// Night mode: the game's picture and Steam's page each multiply their own colours.
+extern void web_host_night(NSArray *colour);
+static void look(void) {
+    NSDictionary *blur = [wants[@"blur"] isKindOfClass:NSDictionary.class] && game && composition ? wants[@"blur"] : nil;
+    static NSArray *was;
+    NSArray *night = [wants[@"night"] isKindOfClass:NSArray.class] && [wants[@"night"] count] == 3 ? wants[@"night"] : nil;
+    void (*dim)(float, float, float) = windows_function("gamescope_night");
+    if (dim) dim(night ? [night[0] floatValue] : 1, night ? [night[1] floatValue] : 1, night ? [night[2] floatValue] : 1);
+    if (was != night && ![was isEqual:night]) web_host_night(was = night);
+    for (UIWindow *w in UIApplication.sharedApplication.windows) if (w.windowLevel == UIWindowLevelNormal + 1) blur_game(w.rootViewController.view, [blur[@"radius"] doubleValue] / 60);
+}
+#else
 static void look(void) {
     NSArray *night = [wants[@"night"] isKindOfClass:NSArray.class] ? wants[@"night"] : nil;
     NSDictionary *blur = [wants[@"blur"] isKindOfClass:NSDictionary.class] && game && composition ? wants[@"blur"] : nil;
@@ -121,6 +156,7 @@ static void look(void) {
         filter(w.rootViewController.view.layer, @"gaussianBlur", @"inputRadius", most > 0 ? @(most) : nil, @0, blur ? [blur[@"ms"] doubleValue] / 1000 : .3);
     }
 }
+#endif
 static void apply(void) {
     look();
     void (*set)(int, int, int, int) = windows_function("gamescope_set");

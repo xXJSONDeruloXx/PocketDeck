@@ -1,0 +1,41 @@
+--- a/src/vulkan/wsi/wsi_common_metal.c	2026-12-31 13:52:15.992784543 +0000
++++ b/src/vulkan/wsi/wsi_common_metal.c	2026-12-31 13:52:15.996790668 +0000
+@@ -9,6 +9,7 @@
+ #include "vk_util.h"
+ 
+ #include "util/cnd_monotonic.h"
++#include "util/log.h"
+ #include "util/timespec.h"
+ #include "util/u_vector.h"
+ 
+@@ -743,7 +744,12 @@
+    if (result != VK_SUCCESS)
+       return result;
+ 
+-   timespec_from_nsec(&abs_timespec, abs_timeout);
++   /* iOS does not call the presented handler of every drawable. An app that
++    * waits for one before it presents again would wait forever, so once the
++    * GPU is done the handler gets a few refreshes and no more. */
++   const uint64_t handler_timeout = os_time_get_nano() + 100000000ull;
++   const bool handler_only = handler_timeout < abs_timeout;
++   timespec_from_nsec(&abs_timespec, handler_only ? handler_timeout : abs_timeout);
+ 
+    mtx_lock(&present_info->mutex);
+    while (present_info->present_id < waitValue) {
+@@ -751,7 +757,15 @@
+                                           &present_info->mutex,
+                                           &abs_timespec);
+       if (ret == thrd_timedout) {
+-         result = VK_TIMEOUT;
++         if (handler_only) {
++            static uint32_t lost;
++            if (lost++ < 20)
++               mesa_logw("present %llu was never reported as shown",
++                         (unsigned long long)waitValue);
++            present_info->present_id = waitValue;
++         } else {
++            result = VK_TIMEOUT;
++         }
+          break;
+       }
+       if (ret != thrd_success) {

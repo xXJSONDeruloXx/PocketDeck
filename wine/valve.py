@@ -7,7 +7,7 @@ import difflib, pathlib, re, subprocess, sys
 ROOT, VALVE, BASE = pathlib.Path("/work/Madeira"), pathlib.Path("/work/valve-wine"), pathlib.Path("/work/base-wine")
 KEEP = ROOT / ".git/droiddeck-valve"  # Madeira's files as they were, so that this can run again
 # Whole libraries, for the per-game fixes and the functions that Proton has and Wine has not
-LIBRARIES = ["kernelbase", "kernel32", "user32", "gdi32", "imm32", "sechost", "combase", "ws2_32", "crypt32", "mmdevapi", "setupapi", "dwrite", "secur32", "wininet", "mscoree", "bcrypt", "d2d1", "dbghelp", "wined3d"]
+LIBRARIES = ["kernelbase", "kernel32", "user32", "gdi32", "imm32", "sechost", "combase", "ws2_32", "crypt32", "mmdevapi", "setupapi", "dwrite", "secur32", "wininet", "mscoree", "bcrypt", "d2d1", "dbghelp", "wined3d", "iphlpapi"]
 FILES = ["dlls/ntdll/loader.c", "dlls/ntdll/heap.c", "dlls/ntdll/env.c", "dlls/ntdll/path.c", "dlls/ntdll/ntdll_misc.h", "dlls/win32u/rawinput.c", "include/wine/gdi_driver.h", "include/wine/wined3d.h",
          "dlls/wow64/system.c", "dlls/wow64/struct32.h", "include/winternl.h", "include/winbase.h", "include/winnt.h", "include/appmodel.h", "include/ws2spi.h", "include/wincrypt.h"]
 # win32u: windows, input, display modes and fonts, with what Valve's Wine does under gamescope. Not here: OpenGL and Vulkan, which are Metal's work on the phone.

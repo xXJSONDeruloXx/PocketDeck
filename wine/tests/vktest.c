@@ -1,8 +1,9 @@
-// What Direct3D 12 games need from the Vulkan driver, drawn and read back: BC textures, geometry shaders, a large
-// timestamp pool. Prints "vktest: <name> ok" or "vktest: <name> FAILED ..." and needs no window. Built by build.sh here.
+// What Direct3D 12 games need from the Vulkan driver, drawn and read back: BC textures, typed buffers, geometry
+// shaders, a large timestamp pool. Prints "vktest: <name> ok" or "vktest: <name> FAILED ..." and needs no window. Built by build.sh here.
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
 #include <windows.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11,7 +12,7 @@
 #define CHECK(x) do { VkResult r_ = (x); if (r_) { printf("vktest: %s:%d returned %d\n", __FILE__, __LINE__, r_); exit(1); } } while (0)
 #define FUNCTIONS(F) \
     F(EnumeratePhysicalDevices) F(GetPhysicalDeviceProperties) F(GetPhysicalDeviceFeatures) F(GetPhysicalDeviceMemoryProperties) \
-    F(CreateDevice) F(GetDeviceQueue) F(CreateBuffer) F(GetBufferMemoryRequirements) F(AllocateMemory) F(BindBufferMemory) \
+    F(CreateDevice) F(GetDeviceQueue) F(CreateBuffer) F(GetBufferMemoryRequirements) F(AllocateMemory) F(BindBufferMemory) F(CreateBufferView) \
     F(MapMemory) F(CreateImage) F(GetImageMemoryRequirements) F(BindImageMemory) F(CreateImageView) F(CreateCommandPool) \
     F(AllocateCommandBuffers) F(BeginCommandBuffer) F(EndCommandBuffer) F(QueueSubmit) F(QueueWaitIdle) F(CreateShaderModule) \
     F(CreateDescriptorSetLayout) F(CreatePipelineLayout) F(CreateComputePipelines) F(CreateGraphicsPipelines) \
@@ -26,6 +27,7 @@ static VkDevice device;
 static VkQueue queue;
 static VkCommandBuffer cmd;
 static VkPhysicalDeviceMemoryProperties memory;
+static unsigned failures;
 
 static VkDeviceMemory allocate(VkMemoryRequirements need, VkMemoryPropertyFlags want) {
     VkMemoryAllocateInfo a = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, 0, need.size, 0};
@@ -38,7 +40,8 @@ static VkDeviceMemory allocate(VkMemoryRequirements need, VkMemoryPropertyFlags 
 
 static VkBuffer buffer(VkDeviceSize size, void **mapped) {
     VkBufferCreateInfo c = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, 0, 0, size,
-        VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT};
+        VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+        | VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT};
     VkBuffer b;
     CHECK(vkCreateBuffer(device, &c, 0, &b));
     VkMemoryRequirements need;
@@ -153,13 +156,15 @@ static void test_bc(const char *name, VkFormat format, uint32_t block, uint32_t 
             float want[3] = {((bx * 37 + by * 11) % 256) / 255.f, ((bx * 5 + by * 53) % 256) / 255.f, ((bx * 29 + by * 17) % 256) / 255.f};
             int channels = format == VK_FORMAT_BC4_UNORM_BLOCK ? 1 : format == VK_FORMAT_BC5_UNORM_BLOCK ? 2 : 3;
             for (int k = 0; k < channels; k++) {
-                float off = got[((size_t)y * w + x) * 4 + k] - want[k];
-                if (off < 0) off = -off;
-                if (off > worst) worst = off;
+                float off = fabsf(got[((size_t)y * w + x) * 4 + k] - want[k]);
+                worst = fmaxf(worst, isfinite(off) ? off : INFINITY);
             }
         }
     if (worst < 0.04f) printf("vktest: %s %ux%u ok (worst %.3f)\n", name, w, h, worst);
-    else printf("vktest: %s %ux%u FAILED (worst %.3f, first %.2f %.2f %.2f)\n", name, w, h, worst, got[0], got[1], got[2]);
+    else {
+        ++failures;
+        printf("vktest: %s %ux%u FAILED (worst %.3f, first %.2f %.2f %.2f)\n", name, w, h, worst, got[0], got[1], got[2]);
+    }
     fflush(stdout);
 }
 
@@ -196,6 +201,55 @@ static void test_bc_all(void) {
     }
 }
 
+/* Unreal Engine reads the normals of its meshes this way */
+static void test_texels(void) {
+    void *from_map, *to_map;
+    VkBuffer from = buffer(256, &from_map), to = buffer(16 * 16, &to_map);
+    VkBufferViewCreateInfo vc = {VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO, 0, 0, from, VK_FORMAT_R8G8B8A8_SNORM, 64, 12 * 4};
+    VkBufferView view;
+    CHECK(vkCreateBufferView(device, &vc, 0, &view));
+    VkDescriptorSetLayoutBinding b[2] = {
+        {0, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT},
+        {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT}};
+    VkDescriptorSetLayoutCreateInfo sc = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, 0, 0, 2, b};
+    VkDescriptorSetLayout sl;
+    CHECK(vkCreateDescriptorSetLayout(device, &sc, 0, &sl));
+    VkPipelineLayoutCreateInfo lc = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, 0, 0, 1, &sl};
+    VkPipelineLayout layout;
+    CHECK(vkCreatePipelineLayout(device, &lc, 0, &layout));
+    VkComputePipelineCreateInfo pc = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, 0, 0,
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, 0, 0, VK_SHADER_STAGE_COMPUTE_BIT, module(texels_comp, sizeof texels_comp), "main"}, layout};
+    VkPipeline pipeline;
+    CHECK(vkCreateComputePipelines(device, 0, 1, &pc, 0, &pipeline));
+    VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 1}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1}};
+    VkDescriptorPoolCreateInfo dp = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, 0, 0, 1, 2, sizes};
+    VkDescriptorPool pool;
+    CHECK(vkCreateDescriptorPool(device, &dp, 0, &pool));
+    VkDescriptorSetAllocateInfo da = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, 0, pool, 1, &sl};
+    VkDescriptorSet set;
+    CHECK(vkAllocateDescriptorSets(device, &da, &set));
+    VkDescriptorBufferInfo bi = {to, 0, VK_WHOLE_SIZE};
+    VkWriteDescriptorSet wr[2] = {
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, 0, set, 0, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 0, 0, &view},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, 0, set, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 0, &bi}};
+    vkUpdateDescriptorSets(device, 2, wr, 0, 0);
+    for (int i = 0; i < 256; i++) ((int8_t *)from_map)[i] = (int8_t)(i - 127);
+    begin();
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, 0);
+    vkCmdDispatch(cmd, 1, 1, 1);
+    submit();
+    const float *got = to_map;
+    int wrong = 0;
+    for (int i = 0; i < 64; i++) {
+        float want = i < 48 ? (64 + i - 127) / 127.f : 9, off = got[i] - want;
+        wrong += off > 0.001f || off < -0.001f;
+    }
+    failures += wrong != 0;
+    printf("vktest: typed buffer %s (%d wrong, first %.3f, after the end %.0f)\n", wrong ? "FAILED" : "ok", wrong, got[0], got[48]);
+    fflush(stdout);
+}
+
 /* A triangle over the whole target, which the geometry shader sends to both layers in its own colours */
 static void test_geometry(void) {
     VkImageView view;
@@ -226,7 +280,11 @@ static void test_geometry(void) {
         &vp, &rs, &ms, 0, &cb, &ds, layout};
     VkPipeline pipeline;
     VkResult made = vkCreateGraphicsPipelines(device, 0, 1, &pc, 0, &pipeline);
-    if (made) { printf("vktest: geometry shader FAILED (pipeline %d)\n", made); return; }
+    if (made) {
+        ++failures;
+        printf("vktest: geometry shader FAILED (pipeline %d)\n", made);
+        return;
+    }
     begin();
     barrier(target, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
     VkRenderingAttachmentInfo color = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, 0, view, VK_IMAGE_LAYOUT_GENERAL};
@@ -247,7 +305,9 @@ static void test_geometry(void) {
     submit();
     const uint32_t *pixel = map;
     uint32_t a = pixel[32 * 64 + 32], b = pixel[64 * 64 + 32 * 64 + 32];
-    printf("vktest: geometry shader %s (layer 0 %08x, layer 1 %08x)\n", a == 0xffff0000u && b == 0xff00ff00u ? "ok" : "FAILED", a, b);
+    int ok = a == 0xffff0000u && b == 0xff00ff00u;
+    if (!ok) ++failures;
+    printf("vktest: geometry shader %s (layer 0 %08x, layer 1 %08x)\n", ok ? "ok" : "FAILED", a, b);
     fflush(stdout);
 }
 
@@ -263,7 +323,9 @@ static void test_timestamps(void) {
     uint64_t t[3] = {0};
     for (int i = 0; i < 3; i++)
         CHECK(vkGetQueryPoolResults(device, pool, at[i], 1, 8, &t[i], 8, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT));
-    printf("vktest: timestamps %s (%llu %llu %llu)\n", t[0] && t[1] && t[2] ? "ok" : "FAILED",
+    int ok = t[0] && t[1] && t[2];
+    if (!ok) ++failures;
+    printf("vktest: timestamps %s (%llu %llu %llu)\n", ok ? "ok" : "FAILED",
            (unsigned long long)t[0], (unsigned long long)t[1], (unsigned long long)t[2]);
 }
 
@@ -304,9 +366,10 @@ int main(void) {
     CHECK(vkAllocateCommandBuffers(device, &ca, &cmd));
     fflush(stdout);
     test_bc_all();
+    test_texels();
     if (has.geometryShader) test_geometry();
     test_timestamps();
     printf("vktest: done\n");
     fflush(stdout);
-    return 0;
+    return failures ? EXIT_FAILURE : EXIT_SUCCESS;
 }

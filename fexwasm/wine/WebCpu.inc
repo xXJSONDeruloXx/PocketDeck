@@ -8,6 +8,9 @@ extern "C" NTSTATUS WINAPI NtReadVirtualMemory(HANDLE, const void*, void*, SIZE_
 extern "C" NTSTATUS WINAPI NtRaiseException(EXCEPTION_RECORD*, CONTEXT*, BOOL);
 NTSTATUS BTCpuSetContext(HANDLE Thread, HANDLE Process, void* Unk, WOW64_CONTEXT* Context);
 
+// Room at the end of the code for the pieces that signed.py (ROOM) adds. The linker sorts sections by what follows the $.
+asm(".section .text$zzz,\"xr\"\n .p2align 4\n .fill 4096, 4, 0xd4201b80\n .text");
+
 namespace WebCpu {
 static unixlib_handle_t Calls;
 static uint64_t Process;
@@ -118,6 +121,9 @@ static bool Engine(void*, uint64_t Address) {
 
 // At the end of BTCpuProcessInit
 static void ProcessInit() {
+  if (pieces::active()) {
+    return;
+  }
   const char* On = getenv("FEXWASM");
   if (!On || *On != '1') {
     return;

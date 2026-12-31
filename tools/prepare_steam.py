@@ -2,6 +2,7 @@
 import asyncio
 from pathlib import Path
 from tempfile import mkdtemp
+from shutil import rmtree
 from pin_steam import pin
 
 from phone import APP, UDID, phone
@@ -37,16 +38,24 @@ async def main():
         build = Path(__file__).resolve().parent.parent / "build"
         build.mkdir(exist_ok=True)
         stage = Path(mkdtemp(prefix="steam-", dir=build))
-        for name in names:
-            if Path(name).name != name or not (name.endswith(".dylib") or name == "steam-build.txt"):
-                raise SystemExit("Unexpected staging file.")
-            data = await files.get_file_contents(folder + name)
-            if not data or len(data) != (await files.stat(folder + name))["st_size"]:
-                raise SystemExit("Incomplete transfer of " + name)
-            (stage / name).write_bytes(data)
+        try:
+            for name in names:
+                if Path(name).name != name or not (name.endswith(".dylib") or name == "steam-build.txt"):
+                    raise SystemExit("Unexpected staging file.")
+                data = await files.get_file_contents(folder + name)
+                if not data or len(data) != (await files.stat(folder + name))["st_size"]:
+                    raise SystemExit("Incomplete transfer of " + name)
+                # Never let two entries collapse into one on the destination volume.
+                with (stage / name).open("xb") as output:
+                    output.write(data)
+            await pin(stage, files)
+        except BaseException:
+            # Keep the source intact and never leave a partial export in build/.
+            rmtree(stage, ignore_errors=True)
+            raise
+        # Only a complete, pinned copy can replace the staged files.
         for name in names:
             await files.rm_single(folder + name)
-        await pin(stage, files)
         print(stage)
 
 

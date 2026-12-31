@@ -9,6 +9,7 @@ code=r'''
 #include "unlock/unlock.h"
 static int forgotten,checked;
 static long long storage_free(void) { return 0; }
+static bool shell_standalone(void) { return false; }
 static bool paired=true, active=true,own=true;
 static bool unlock_vpn(void) { return false; }
 static void (^callback)(int);

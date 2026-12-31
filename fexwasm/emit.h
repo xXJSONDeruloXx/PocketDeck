@@ -18,10 +18,13 @@ struct Extra {
     uint32_t trap;       // BreakDefinition: signal | trap number << 8 | si_code << 16
     uint32_t error;
     uint32_t lookup;     // address of the {pc, way} pairs
-    uint32_t pad[2];
+    uint32_t depth;      // guest calls that are WebAssembly calls now
+    uint32_t pad;
     uint32_t scratch[16];
 };
 enum Reason : uint32_t { Continue = 0, Syscall = 1, Break = 2, Unsupported = 3, Stale = 4, Warm = 5, Paused = 6 }; // Stale: the code at rip changed since it was translated. Warm: it has run often without that
+// A guest call is a WebAssembly call up to this depth, for a worker's stack is small. Beyond it calls are jumps, and the next return goes back to enter().
+constexpr uint32_t kDepth = 100;
 constexpr uint32_t kLookupBits = 16;
 // A way into code is a word: the table slot of the function, and above it the block to begin with. One of a module counts slots from its first.
 constexpr uint32_t kSlotBits = 20;

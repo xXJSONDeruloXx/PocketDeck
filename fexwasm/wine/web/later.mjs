@@ -34,7 +34,7 @@ export function later(tables, shared, thread, bytes, words, say) {
         return false;
     };
     // The addresses that buffers were mapped at stay good until a thread deletes one or maps one in another way.
-    const GENERATION = 3;
+    const GENERATION = 4; // word 3 is the pause flag of thread zero
     const others = () => { const g = Atomics.load(shared, GENERATION); if (g !== seen) { seen = g; maps.clear(); } };
     const changed = () => { others(); seen = Atomics.add(shared, GENERATION, 1) + 1 | 0; };
     const key = (f, a) => { const k = tables.keys[f] || words[a + 1]; return k === TEXTURES ? k + (state.unit << 16) : k; };

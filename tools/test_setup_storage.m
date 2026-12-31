@@ -2,6 +2,7 @@
 // Simulator only. No real application directories, connections, pairing or Steam.
 #import <UIKit/UIKit.h>
 #include <arpa/inet.h>
+#include "../app/Name.h"
 #include <unistd.h>
 #include <poll.h>
 #include <errno.h>
@@ -55,6 +56,7 @@ void shell_leave_debugger(void) { abort(); }
 @implementation StorageSetup
 - (bool)own { return true; }
 - (void)refresh {}
+- (void)measure {}
 @end
 static unsigned checks, failures;
 static void expect(BOOL ok, const char *name) {
@@ -64,6 +66,23 @@ static void expect(BOOL ok, const char *name) {
 int main(void) {
     @autoreleasepool {
         if (NSBundle.mainBundle.bundleIdentifier) return 2;
+        // No file removal or network calls. Exercise Done while the background delete is pending.
+        StorageSetup *page = [StorageSetup new];
+        page.storage = page.clearing = true;
+        [page openStorage:false];
+        expect(page.storage, "keep setup out of reach while deleting");
+        page.storage = page.clearing = false;
+        page.busy = true;
+        [page openStorage:true];
+        expect(!page.storage, "storage during download");
+        page.busy = false; page.copying = true;
+        [page openStorage:true];
+        expect(!page.storage, "storage during import");
+        page.copying = false;
+        [page openStorage:true];
+        expect(page.storage, "storage available again");
+        [page openStorage:false];
+        expect(!page.storage, "can leave when idle");
         NSFileManager *fm = NSFileManager.defaultManager;
         NSData *marker = [@"fixture" dataUsingEncoding:NSUTF8StringEncoding];
         for (int mode = 0; mode < 4; ++mode) {

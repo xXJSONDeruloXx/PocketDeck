@@ -451,6 +451,13 @@ swap("FEX/Source/Windows/WOW64/Module.cpp", [("  void MarkGuestExecutableRange(F
 
   void MarkGuestExecutableRange(FEXCore::Core::InternalThreadState* Thread, uint64_t Start, uint64_t Length) override {""")])
 
+# After Mono (Unity) has changed its own code, the 64-bit module looked up its thread through x18, which iOS clears at will.
+swap("FEX/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp", [
+    ("#ifdef ARCHITECTURE_arm64ec\n  ldr(TMP2, ARMEmitter::XReg::x18, TEB_CPU_AREA_OFFSET);\n  strb(ARMEmitter::WReg::zr, ",
+     "#ifdef ARCHITECTURE_arm64ec\n  mrs(TMP2, ARMEmitter::SystemRegister::TPIDRRO_EL0);\n  and_(ARMEmitter::Size::i64Bit, TMP2, TMP2, ~7ULL);\n"
+     "  ldr(TMP2, TMP2, IosTebTsdOffset);\n  ldr(TMP2, TMP2, TEB_CPU_AREA_OFFSET);\n  strb(ARMEmitter::WReg::zr, "),
+])
+
 # Where a game shows a picture, our compositor makes the one for the display of it (Gamescope.m).
 swap(METAL, [("  int mode = g_madeira_vsync_mode;\n  {   /* madeira-bcd fps-gov", """  extern id gamescope_finish(id commands, id picture);
   struct unixcall_generic_obj_obj_noret one = *params;
@@ -1391,6 +1398,15 @@ swap("dxmt/src/d3d9/d3d9_device.cpp", [
       unhookFocusWindowProc();""", """      unhookFocusWindowProc();
       leaveFullscreenWindow();"""),
 ])
+# An object that the shim hands out keeps its device, as the later step from no reference to one does. Without this every one released took one from the device,
+# which was gone soon after (Portal).
+swap("dxmt/src/d3d9shim/d3d9shim_object.c", [("""    set_device_field(&impl->o.hdr, device);
+    set_usage(&impl->o.hdr, usage);
+""", """    set_device_field(&impl->o.hdr, device);
+    if ((flags & D3D9SHIM_F_DEVICE_CHILD) && device)
+        obj_addref_locked(device);
+    set_usage(&impl->o.hdr, usage);
+""")])
 swap("dxmt/src/d3d9shim/d3d9shim_object.h", [("    HWND           focus_window;", "    HWND           hooked_window;" + chr(10) + "    HWND           focus_window;")])
 swap("dxmt/src/d3d9shim/d3d9shim_window.c", [
     ("""    focus = extra->focus_window;
@@ -1871,6 +1887,7 @@ swap("build/ntdll-unix/signal_arm64_ios.c", [
 # A trap's address is in the code pool's copy of its module, and was passed on as it was: neither the debugger nor the handlers around it knew it was ntdll's.
 # And the emulator's own traps (how it raises what an x64 program raises) reached a debugger as illegal instructions: Metal Gear Solid V's guard process
 # never saw the program's breakpoint. ntdll tells the debugger instead, once the emulator has made the trap what the program raised, as on Windows.
+# Without the unlock those traps are in the pieces, whose range the emulator keeps in the TEB (fexwasm/wine/patch.py).
 swap("build/ntdll-unix/thread_ios.c", [
     ("""    if (!peb->BeingDebugged) return 0;  /* no debugger present */
 """,
@@ -1908,9 +1925,28 @@ swap("build/ntdll-unix/signal_arm64_ios.c", [
         NtCurrentTeb()->Instrumentation[2] = (void *)(ULONG_PTR)(is_arm64ec() &&
                                              pc - (uint64_t)(uintptr_t)ios_jit_rx_base_global < ios_jit_pool_size_global &&
                                              (!pe || *(const unsigned int *)(uintptr_t)pc == 0xd4395fc0));
+        if (is_arm64ec() && NtCurrentTeb()->ReservedForPerf)
+        {
+            const uint64_t *range = NtCurrentTeb()->ReservedForPerf;
+
+            if ((pc >= range[0] && pc < range[1]) ||
+                (rec->ExceptionCode == STATUS_ILLEGAL_INSTRUCTION && *(const unsigned int *)(uintptr_t)pc == 0xd4395fc0))
+                NtCurrentTeb()->Instrumentation[2] = (void *)1;
+        }
     }
 
     status = NtCurrentTeb()->Instrumentation[2] ? STATUS_SUCCESS : send_debug_event( rec, context, TRUE, TRUE );
+"""),
+])
+# Mono's own changes to its code were written with the lock for changed code held. Where that page is write-protected the write faults, and the handler wants
+# the lock of the list of threads, which a thread that unmaps a file has while it waits for the first: Bug Fables stood still. The write needs no lock:
+# what is translated meanwhile from the old bytes is done before the call below gets the lock, and removed by it.
+swap("FEX/FEXCore/Source/Interface/Core/Core.cpp", [
+    ("""    auto lk = GuardSignalDeferringSection(CTX->CodeInvalidationMutex, Thread);
+
+    // Guest window: `Address` is a guest address (InvalidateGuestCodeRange below is keyed on it),
+""",
+     """    // Guest window: `Address` is a guest address (InvalidateGuestCodeRange below is keyed on it; no lock here, the store may fault),
 """),
 ])
 # A program that starts itself again (Metal Gear Solid V's guard, which debugs the copy) reads the copy at addresses of its own image: Windows loads an image
@@ -2240,6 +2276,35 @@ swap("FEX/Source/Windows/ARM64EC/Module.cpp", [
     ("    return InvalidationTracker->IsHotSMCPage(Address);\n",
      "    return InvalidationTracker->IsHotSMCPage(Address) || InvalidationTracker->IsAliasedCode(Address);\n"),
 ])
+
+# iOS protects memory by 16 KB. A page of 4 KB that becomes writable takes the other three along, and the trap for writes to translated code on them is
+# gone: .NET added a page of code, and the stub it changed next ran on as it was (Stardew Valley without the unlock). The next translation sets the trap again.
+swap("FEX/Source/Windows/Common/InvalidationTracker.cpp", [
+    ("""    InvalidateIntervalInternal(AlignedBase, AlignedSize);
+  }
+}
+
+void InvalidationTracker::HandleProcessExecuteFlagsChange(""",
+     """    InvalidateIntervalInternal(AlignedBase, AlignedSize);
+  }
+  if (ProtIsWritable(Prot)) {
+    const uint64_t AlignedEnd = AlignedBase + AlignedSize;
+    const uint64_t Beside[2][2] = {{AlignedBase & MADEIRA_TRAP_PAGE_MASK, AlignedBase},
+                                   {AlignedEnd, (AlignedEnd + MADEIRA_TRAP_PAGE_SIZE - 1) & MADEIRA_TRAP_PAGE_MASK}};
+    for (const auto& [Begin, End] : Beside) {
+      const bool Code = Begin < End && [&]() {
+        std::shared_lock Lock(IntervalsLock);
+        return RWXIntervals.Intersect({Begin, End});
+      }();
+      if (Code) {
+        InvalidateIntervalInternal(Begin, End - Begin);
+      }
+    }
+  }
+}
+
+void InvalidationTracker::HandleProcessExecuteFlagsChange("""),
+])
 # Proton leaves this out of x86's FlushInstructionCache, which needs none there. An ARM64EC build counts as x86_64 too, and there the emulator
 # must hear of the flush.
 swap("wine/dlls/kernelbase/memory.c", [
@@ -2275,4 +2340,249 @@ _MTLCommandBuffer_blitCommandEncoder("""),
      "  params->ret = (obj_handle_t)[(id<MTLCommandBuffer>)params->handle renderCommandEncoderWithDescriptor:descriptor];\n  encoding(params->ret);\n"),
     ("  [(id<MTLCommandEncoder>)params->handle endEncoding];\n",
      "  [(id<MTLCommandEncoder>)params->handle endEncoding];\n  encoding(0);\n"),
+])
+# Windows' ping asks a network driver of Wine's that is not here, so each one failed. iphlpapi now asks over a socket (ping.h). A raw one is for root only,
+# but iOS gives every app one for ICMP, whose answers have their IP header too, as a raw one's.
+swap("wine/dlls/iphlpapi/iphlpapi_main.c", [
+    ("static NTSTATUS icmp_send_echo( HANDLE handle,", "#include \"/ours/include/ping.h\"\n\nstatic NTSTATUS icmp_send_echo( HANDLE handle,"),
+    ("    if (handle == INVALID_HANDLE_VALUE || !reply) return STATUS_INVALID_PARAMETER;\n\n    opt_size",
+     "    if (handle == INVALID_HANDLE_VALUE || !reply) return STATUS_INVALID_PARAMETER;\n"
+     "    if (data->nsi_device == INVALID_HANDLE_VALUE)\n"
+     "        return ping( event, apc_routine, apc_ctxt, src_addr, dst_addr, request, request_size, opts, reply, reply_size, timeout );\n\n    opt_size"),
+    ("    if (data->nsi_device == INVALID_HANDLE_VALUE)\n    {\n        HeapFree( GetProcessHeap(), 0, data );\n        return INVALID_HANDLE_VALUE;\n    }\n",
+     "    if (data->nsi_device == INVALID_HANDLE_VALUE) return (HANDLE)data;\n"),
+    ("    CloseHandle( data->nsi_device );\n    HeapFree( GetProcessHeap(), 0, data );\n    return TRUE;",
+     "    if (data->nsi_device != INVALID_HANDLE_VALUE) CloseHandle( data->nsi_device );\n    HeapFree( GetProcessHeap(), 0, data );\n    return TRUE;"),
+])
+swap("wine/server/sock.c", [
+    ("    sockfd = socket( unix_family, unix_type, unix_protocol );\n#ifdef linux\n",
+     "    sockfd = socket( unix_family, unix_type, unix_protocol );\n#ifdef __APPLE__\n"
+     "    if (sockfd == -1 && errno == EPERM && unix_type == SOCK_RAW && unix_family == AF_INET && unix_protocol == IPPROTO_ICMP)\n"
+     "        sockfd = socket( unix_family, SOCK_DGRAM, unix_protocol );\n#endif\n#ifdef linux\n"),
+])
+
+# The native Direct3D 9 asks Wine for the screen and its sizes, instead of a list of its own that began at 1024x768.
+swap("build/win32u-unix/sysparams_ios.c", [("""/* iOS-Madeira: does this device name refer to the single adapter that
+""", """/* the same for native code; index -1 is the current one */
+int ios_screen_mode( int index, unsigned int *w, unsigned int *h, unsigned int *bits, unsigned int *hz )
+{
+    DEVMODEW mode = {.dmSize = sizeof(mode)};
+
+    if (!ios_virtual_enum_display_settings( index < 0 ? ENUM_CURRENT_SETTINGS : index, &mode, 0 )) return 0;
+    *w = mode.dmPelsWidth;
+    *h = mode.dmPelsHeight;
+    *bits = mode.dmBitsPerPel;
+    *hz = mode.dmDisplayFrequency;
+    return 1;
+}
+
+/* iOS-Madeira: does this device name refer to the single adapter that
+""")])
+swap("dxmt/src/util/wsi_monitor_headless.cpp", [
+    ("""namespace dxmt::wsi {
+
+/* Synthetic singleton""", """#ifdef DXMT_MADEIRA
+extern "C" int ios_screen_mode(int index, unsigned int *w, unsigned int *h, unsigned int *bits, unsigned int *hz);
+#endif
+
+namespace dxmt::wsi {
+
+/* Synthetic singleton"""),
+    ("  dxmt::wsi::getWindowSize(nullptr, w, h);", """  unsigned int bits, hz;
+  if (!ios_screen_mode(-1, w, h, &bits, &hz))
+    dxmt::wsi::getWindowSize(nullptr, w, h);"""),
+    ("""  uint32_t sw, sh;
+  getScreenSize(&sw, &sh);
+
+  /* Index 0 is always""", """  unsigned int width, height, bits, hz;
+  if (!ios_screen_mode((int)modeNumber, &width, &height, &bits, &hz))
+    return false;
+  fillMode(pMode, width, height);
+  pMode->bitsPerPixel = bits;
+  pMode->refreshRate.numerator = hz > 1 ? hz : 60;
+  return true;
+
+  uint32_t sw, sh;
+  getScreenSize(&sw, &sh);
+
+  /* Index 0 is always"""),
+])
+
+# A fullscreen game changes the screen's size with the native Direct3D 9 too.
+swap("dxmt/src/d3d9shim/d3d9shim_object.h", [("    HMONITOR       fullscreen_monitor;\n", "    HMONITOR       fullscreen_monitor;\n    DWORD          saved_mode_width, saved_mode_height;\n")])
+swap("dxmt/src/d3d9shim/d3d9shim_window.c", [
+    ("""    /* Fullscreen rect: the window's monitor origin plus the backbuffer extent.
+""", """    {
+        DEVMODEW mode = {.dmSize = sizeof(mode)};
+
+        if (EnumDisplaySettingsW(NULL, ENUM_CURRENT_SETTINGS, &mode)) {
+            if (!extra->saved_mode_width) {
+                extra->saved_mode_width = mode.dmPelsWidth;
+                extra->saved_mode_height = mode.dmPelsHeight;
+            }
+            mode.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
+            mode.dmPelsWidth = width;
+            mode.dmPelsHeight = height;
+            ChangeDisplaySettingsW(&mode, CDS_FULLSCREEN);
+        }
+    }
+
+    /* Fullscreen rect: the window's monitor origin plus the backbuffer extent.
+"""),
+    ("""    live_style = GetWindowLongW(window, GWL_STYLE);
+""", """    if (extra->saved_mode_width) {
+        DEVMODEW mode = {.dmSize = sizeof(mode)};
+
+        mode.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
+        mode.dmPelsWidth = extra->saved_mode_width;
+        mode.dmPelsHeight = extra->saved_mode_height;
+        ChangeDisplaySettingsW(&mode, 0);
+        extra->saved_mode_width = extra->saved_mode_height = 0;
+    }
+    live_style = GetWindowLongW(window, GWL_STYLE);
+"""),
+])
+
+# A Direct3D 9 game that waits for the graphics chip at the end of each picture (Portal) has it start early: at a change of target, when it has nothing to do.
+swap("dxmt/src/d3d9/d3d9_device.hpp", [("  size_t m_batchBytesSinceCommit = 0;\n", "  size_t m_batchBytesSinceCommit = 0;\n  unsigned m_drawsSinceCommit = 0;\n")])
+swap("dxmt/src/d3d9/d3d9_device.cpp", [
+    ("  m_batchBytesSinceCommit = 0;\n", "  m_batchBytesSinceCommit = 0;\n  m_drawsSinceCommit = 0;\n"),
+    ("  m_pendingDraws.push_back(std::move(draw));\n", "  m_pendingDraws.push_back(std::move(draw));\n  ++m_drawsSinceCommit;\n"),
+    ("""  if (surface_changed) {
+    drainPendingClear();
+  }
+
+  // Com<,false> assignment drops the previously-bound""", """  if (surface_changed) {
+    drainPendingClear();
+    static const unsigned early = [] {
+      const std::string value = env::getEnvVar("DXMT_D9_EARLY_SUBMIT");
+      const unsigned draws = value.empty() ? 16 : std::strtoul(value.c_str(), nullptr, 10);
+      Logger::warn(str::format("[d9-early-submit] draws=", draws, " (DXMT_D9_EARLY_SUBMIT=0 disables)"));
+      return draws;
+    }();
+    if (early && RenderTargetIndex == 0 && m_drawsSinceCommit >= early &&
+        m_dxmtQueue->CoherentSeqId() + 1 >= m_dxmtQueue->CurrentSeqId())
+      forceFlushAndCommit();
+  }
+
+  // Com<,false> assignment drops the previously-bound"""),
+])
+
+# Direct3D 9 refuses a Reset while the game holds something of its default pool. What is only bound does not count, but the shim's own references to it did
+# (Unity's depth buffer: "Couldn't switch to requested monitor resolution").
+swap("dxmt/src/d3d9shim/d3d9shim_object.h", [("void  d3d9shim_device_invalidate_children(struct d3d9shim_device *dev);", "void  d3d9shim_device_invalidate_children(struct d3d9shim_device *dev);\nvoid  d3d9shim_device_unbind(struct d3d9shim_device *dev);")])
+swap("dxmt/src/d3d9shim/d3d9shim_object.c", [("""struct d3d9shim_device_extra *
+d3d9shim_extra(struct d3d9shim_device *dev)
+{
+""", """void
+d3d9shim_device_unbind(struct d3d9shim_device *dev)
+{
+    unsigned int i;
+
+    d3d9shim_device_invalidate_children(dev);
+    table_lock();
+    for (i = 0; i < D3D9SHIM_MAX_TEXTURE_SLOTS; i++)
+        drop_child(&dev->textures[i]);
+    for (i = 0; i < D3D9_MAX_VERTEX_STREAMS; i++)
+        drop_child(&dev->stream_buffers[i]);
+    drop_child(&dev->index_buffer);
+    drop_child(&dev->vertex_declaration);
+    drop_child(&dev->vertex_shader);
+    drop_child(&dev->pixel_shader);
+    table_unlock();
+}
+
+struct d3d9shim_device_extra *
+d3d9shim_extra(struct d3d9shim_device *dev)
+{
+""")])
+swap("dxmt/src/d3d9shim/d3d9shim_custom.c", [("""        return D3DERR_INVALIDCALL;
+
+    d3d9shim_lock(dev);
+    hr = d3d9shim_flush(dev);
+    if (FAILED(hr)) {
+        d3d9shim_unlock(dev);
+        return hr;
+    }
+
+    device_window = parameters->hDeviceWindow;
+    if (!device_window && extra)
+""", """        return D3DERR_INVALIDCALL;
+
+    d3d9shim_lock(dev);
+    if (!is_ex && !(extra && extra->is_ex))  /* those keep their state */
+        d3d9shim_device_unbind(dev);
+    hr = d3d9shim_flush(dev);
+    if (FAILED(hr)) {
+        d3d9shim_unlock(dev);
+        return hr;
+    }
+
+    device_window = parameters->hDeviceWindow;
+    if (!device_window && extra)
+""")])
+# The next program has its memory at the same addresses, which the native Direct3D 9 took for the last one's: Session.m. The objects are not taken down, as the
+# threads that they would wait for have ended.
+swap("dxmt/src/d3d9/unix/d3d9_native_glue.cpp", [("""/* Called from ios_wow_reclaim_dead_windows() with the dead window's base B,
+""", """extern "C" void dxmt_forget_shader_caches(void);
+extern "C" void
+d3d9_native_forget(void) {
+  dxmt_forget_shader_caches();
+  {
+    HandleTable &table = handles();
+    std::lock_guard<std::mutex> guard(table.mutex);
+    table.entries.clear();
+    table.free_indices.clear();
+    table.by_object.clear();
+  }
+  Arena &a = arena();
+  std::vector<unsigned long> bases;
+  {
+    std::lock_guard<std::mutex> guard(a.mutex);
+    for (const auto &chunk : a.chunks)
+      if (chunk.window_base)
+        bases.push_back(chunk.window_base);
+    a.chunks.clear();
+    a.live.clear();
+    a.in_use = 0;
+    a.root = 0;
+    a.root_peb = nullptr;
+  }
+  for (unsigned long base : bases) {
+    forget_window_states_of(base);
+    dxmt::wsi::madeira_forget_windows_of(base);
+  }
+}
+
+/* Called from ios_wow_reclaim_dead_windows() with the dead window's base B,
+""")])
+# The native half's shader caches are the last game's, in its file, and what they hold for Metal goes when that ends.
+swap("dxmt/src/dxmt/dxmt_shader_cache.cpp", [
+    ("""ShaderCache &
+ShaderCache::getInstance(WMTMetalVersion version) {
+""", """#ifdef DXMT_IOS
+static dxmt::mutex caches_mutex;
+static std::unique_ptr<ShaderCache> cache_310, cache_320;
+extern "C" void
+dxmt_forget_shader_caches(void) {
+  std::lock_guard<dxmt::mutex> lock(caches_mutex);
+  cache_310.reset();
+  cache_320.reset();
+}
+#endif
+
+ShaderCache &
+ShaderCache::getInstance(WMTMetalVersion version) {
+"""),
+    ("""  static dxmt::mutex mutex;
+  static std::unique_ptr<ShaderCache> cache_310;
+  static std::unique_ptr<ShaderCache> cache_320;
+""", """#ifndef DXMT_IOS
+  static dxmt::mutex mutex;
+  static std::unique_ptr<ShaderCache> cache_310;
+  static std::unique_ptr<ShaderCache> cache_320;
+#else
+  dxmt::mutex &mutex = caches_mutex;
+#endif
+"""),
 ])

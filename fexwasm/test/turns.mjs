@@ -29,7 +29,7 @@ await run(0, memory, helpers, {
         else words.set([index + 1, entries ? 17 : 19, 0, 12 * (entries?.length || 0), 0, 0, index + 1, entries?.length || 0, +(index > 1)]);
     },
     write(view, at) {
-        if (view.length !== 4 || at !== 4 << 20) return;
+        if (at !== 4 << 20) return;
         const expected = new Map(); if (index === 1) { expected.set(1, 65536); expected.set(2, 2); }
         for (const pc of steps[index++]) expected.set((pc ^ pc >>> 16) & 65535, pc);
         for (let i = 0; i < 65536; ++i) {
