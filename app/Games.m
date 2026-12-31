@@ -12,6 +12,7 @@
 #include <sys/utsname.h>
 #include <unistd.h>
 
+extern NSString *shell_folder(NSString *name);  // shell.m
 extern void probe_log(const char *fmt, ...);
 extern void share_note(const char *line);  // App.m
 // A line of ours for the log that the player can share. Nothing that Steam or a game writes goes there.
@@ -294,7 +295,7 @@ bool game_test(void) {
         return true;
     }
     NSString *proton = nil, *prefix = [documents stringByAppendingPathComponent:@"windows-test"];
-    NSString *common = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"home/Library/Application Support/Steam/steamapps/common"];
+    NSString *common = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:[shell_folder(@"home") stringByAppendingString:@"/Library/Application Support/Steam/steamapps/common"]];
     for (NSString *n in [NSFileManager.defaultManager contentsOfDirectoryAtPath:common error:nil])
         if ([n hasPrefix:@"Proton"] && !windows) windows = put_together(proton = [NSString stringWithFormat:@"%@/%@/proton", common, n]);
     if (proton && !make_prefix(proton, prefix, nil)) {

@@ -7,12 +7,13 @@
 #include <unistd.h>
 
 #define FM NSFileManager.defaultManager
+extern NSString *shell_folder(NSString *name);  // shell.m
 extern NSArray<NSString *> *own_games(void), *valve_now(void), *valve_spare(void);  // OwnGames.m, ValveUpdate.m
 extern void own_game_remove(NSString *name), shell_note(const char *fmt, ...);
 enum { GAMES, OTHER, KEPT };
 
 static NSString *folder(NSSearchPathDirectory which, NSString *in) { return [NSSearchPathForDirectoriesInDomains(which, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:in]; }
-static NSString *steam(NSString *in) { return [folder(NSApplicationSupportDirectory, @"home/Steam") stringByAppendingPathComponent:in]; }
+static NSString *steam(NSString *in) { return [folder(NSApplicationSupportDirectory, [shell_folder(@"home") stringByAppendingString:@"/Steam"]) stringByAppendingPathComponent:in]; }
 static NSArray<NSString *> *names(NSString *at) { return [FM contentsOfDirectoryAtPath:at error:nil] ?: @[]; }
 // A name that Steam wrote into a file must not lead out of its folder, nor be the folder.
 static bool plain(NSString *name) { return name.length && ![name containsString:@"/"] && ![name isEqual:@"."] && ![name isEqual:@".."]; }

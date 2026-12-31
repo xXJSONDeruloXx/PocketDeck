@@ -21,6 +21,7 @@ static UIView *title_in;
 static volatile bool given_up;  // the title says why
 static NSString *documents, *steam_dir;
 NSString *valve_folder;  // Valve's packages as downloaded and unpacked
+extern NSString *shell_folder(NSString *name);  // shell.m
 extern bool valve_open(NSString *folder, NSString *links);
 extern void *valve_load(const char *name), *valve_symbol(const char *library, const char *name);
 extern bool valve_pieces(NSString *folder, NSString *words);
@@ -231,7 +232,7 @@ static bool pieces_wanted(void) {
 // Steam writes next to its own files, so its folder lives in the app data. ValveUpdate.m puts Valve's shared files there.
 static void lay_out(void) {
     NSFileManager *fm = NSFileManager.defaultManager;
-    NSString *home = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:pieces_wanted() ? @"home-pieces" : @"home"];
+    NSString *home = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:pieces_wanted() ? @"home-pieces" : shell_folder(@"home")];
     steam_dir = [home stringByAppendingPathComponent:@"Steam"];
     for (NSString *d in @[@"config", @"logs", @"package"])
         [fm createDirectoryAtPath:[steam_dir stringByAppendingPathComponent:d] withIntermediateDirectories:YES attributes:nil error:nil];

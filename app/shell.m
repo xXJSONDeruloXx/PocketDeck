@@ -274,6 +274,10 @@ EX bool shell_signed(void) { return signed_mode; }
 // The app that needs no unlock (STANDALONE=1 build.sh): all code comes signed in it, and Valve's files are only data for it.
 EX bool shell_standalone(void) { return [[NSBundle.mainBundle objectForInfoDictionaryKey:@"DDStandalone"] boolValue]; }
 EX bool shell_development(void) { return !shell_standalone() || [[NSBundle.mainBundle objectForInfoDictionaryKey:@"DDDevelopment"] boolValue]; }
+// The folder of that name. "--fresh" gives a development build another one, for tests of a first start beside a home that is in use.
+EX NSString *shell_folder(NSString *name) {
+    return shell_development() && [NSProcessInfo.processInfo.arguments containsObject:@"--fresh"] ? [name stringByAppendingString:@"-fresh"] : name;
+}
 NSString *shell_signed_start(UIWindow *window, NSString *valve, bool prepare) {
     if (has_debugger()) return @"Close the debugger and start DroidDeck again.";
     signed_mode = true;

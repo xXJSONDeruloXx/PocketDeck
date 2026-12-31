@@ -11,6 +11,7 @@
 #include <sys/stat.h>
 #include <zlib.h>
 
+extern NSString *shell_folder(NSString *name);  // shell.m
 extern void shell_note(const char *fmt, ...);
 #define probe_log shell_note
 typedef void (^Tell)(double part);  // 0 to 1
@@ -25,9 +26,11 @@ static bool has(NSString *version, NSString *name) { return [FM fileExistsAtPath
 static bool mark(NSString *version, NSString *name) { return [NSData.data writeToFile:at(version, name) atomically:YES]; }
 
 // The programs, and everything meant for all systems (pages, pictures, sounds, texts)
+extern bool shell_standalone(void);
 static bool wanted(NSString *package) {
     static NSSet *programs;
-    if (!programs) programs = [NSSet setWithArray:@[@"bins_osx", @"bins_client_osx", @"webhelpers_osx", @"webkit_osx"]];
+    if (!programs) programs = shell_standalone() ? [NSSet setWithArray:@[@"bins_osx", @"bins_client_osx"]]  // its pages are in WebKit, so it needs no Chromium
+                                                 : [NSSet setWithArray:@[@"bins_osx", @"bins_client_osx", @"webhelpers_osx", @"webkit_osx"]];
     return [programs containsObject:package] || ([package hasSuffix:@"_all"] && ![package hasPrefix:@"bins_"]);
 }
 static bool shared(NSString *package) { return [package hasSuffix:@"_all"]; }
@@ -279,7 +282,7 @@ static NSString *choose(void) {
 }
 static void set_base(void) {
     if (base) return;
-    base = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"valve"];
+    base = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:shell_folder(@"valve")];
     [FM createDirectoryAtPath:base withIntermediateDirectories:YES attributes:nil error:nil];
     [[NSURL fileURLWithPath:base isDirectory:YES] setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
 }

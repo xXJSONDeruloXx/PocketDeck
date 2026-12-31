@@ -9,6 +9,7 @@
 #endif
 
 typedef void (^Tell)(double part);
+extern NSString *shell_folder(NSString *name);  // shell.m
 extern bool shell_unlocked(void), valve_here(void), valve_download(Tell), windows_here(void), windows_download(Tell);
 extern bool valve_pinned_here(void), valve_download_pinned(Tell);
 extern void valve_forget(void);
@@ -447,7 +448,7 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
         [self add:self.amount space:12];
         return;
     }
-    [self add:card(@[row(symbol(@"checkmark.seal", 20, BLUE), @"Valve's own client", @"Downloaded from Valve, 330 MB, and never changed", nil),
+    [self add:card(@[row(symbol(@"checkmark.seal", 20, BLUE), @"Valve's own client", shell_standalone() ? @"Downloaded from Valve, 210 MB, and never changed" : @"Downloaded from Valve, 330 MB, and never changed", nil),
                      row(symbol(@"gamecontroller", 20, BLUE), @"Your Windows games", @"With the Proton that Steam downloads", nil)]) space:12];
     [self.bottom addArrangedSubview:[self button:update ? @"Try again" : @"Download Steam" does:^{ [self download]; }]];
     if (update || self.problem) [self.bottom addArrangedSubview:[self link:@"Free up space" does:^{ [self openStorage:true]; }]];
@@ -826,7 +827,7 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
     if (!self.starting) [self go:true];
     self.started = true;
     [self.watch invalidate];
-    NSString *steam = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"home/Steam"];
+    NSString *steam = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:[shell_folder(@"home") stringByAppendingString:@"/Steam"]];
     dispatch_async(dispatch_get_main_queue(), ^{  // after this screen has been drawn
 #ifdef PUBLIC_ONLY
         NSString *valve = valve_local(steam, self.prepare);
