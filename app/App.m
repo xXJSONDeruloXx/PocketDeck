@@ -196,6 +196,33 @@ NSString *steam_play_tools(void) {
 }
 
 // Development only: Documents/pieces-steam.txt starts Steam from pieces, in a home folder of its own
+static bool pieces_wanted(void);
+// With the word SESSION=1 the test home gets a fresh copy of the account, and with GAME=<number> one of that game and its Windows folder: the way to try a
+// signed-in client without touching the real one and its saves. The copies take no room until they change.
+static void copy_session(NSString *from) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSMutableArray *names = [NSMutableArray new];
+    NSString *apps = [steam_dir stringByAppendingPathComponent:@"steamapps"];
+    for (NSString *word in [[NSString stringWithContentsOfFile:[documents stringByAppendingPathComponent:@"pieces-steam.txt"] encoding:NSUTF8StringEncoding error:nil]
+                            componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]) {
+        if ([word isEqual:@"SESSION=1"]) [names addObjectsFromArray:@[@"config", @"userdata", @"appcache", @"local.vdf", @"registry.vdf"]];
+        if (![word hasPrefix:@"GAME="]) continue;
+        for (NSString *id in @[[word substringFromIndex:5], @"4628740"]) {
+            NSString *manifest = [NSString stringWithFormat:@"steamapps/appmanifest_%@.acf", id];
+            NSArray *said = [[NSString stringWithContentsOfFile:[from stringByAppendingPathComponent:manifest] encoding:NSUTF8StringEncoding error:nil] componentsSeparatedByString:@"\""];
+            NSUInteger at = [said indexOfObject:@"installdir"];
+            if (at == NSNotFound || at + 2 >= said.count) { probe_log("no game %s to copy", id.UTF8String); continue; }
+            [names addObjectsFromArray:@[manifest, [@"steamapps/common" stringByAppendingPathComponent:said[at + 2]], [@"steamapps/compatdata" stringByAppendingPathComponent:id]]];
+        }
+    }
+    for (NSString *n in @[@"common", @"compatdata"]) [fm createDirectoryAtPath:[apps stringByAppendingPathComponent:n] withIntermediateDirectories:YES attributes:nil error:nil];
+    for (NSString *n in names) {
+        NSString *to = [steam_dir stringByAppendingPathComponent:n], *of = [from stringByAppendingPathComponent:n];
+        if (![fm fileExistsAtPath:of]) continue;
+        [fm removeItemAtPath:to error:nil];
+        if (clonefile(of.fileSystemRepresentation, to.fileSystemRepresentation, 0)) probe_log("copy of %s: %s", n.UTF8String, strerror(errno));
+    }
+}
 static bool pieces_wanted(void) {
     return [NSFileManager.defaultManager fileExistsAtPath:[NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"pieces-steam.txt"]];
 }
@@ -210,14 +237,7 @@ static void lay_out(void) {
     if (pieces_wanted()) for (NSString *n in @[@"clientui", @"controller_base", @"friends", @"graphics", @"public", @"resource", @"steam", @"steamui", @"tenfoot", @"laid_out", @"steam_dev.cfg"])
         clonefile([[home.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"home/Steam"] stringByAppendingPathComponent:n].fileSystemRepresentation,
                   [steam_dir stringByAppendingPathComponent:n].fileSystemRepresentation, 0);
-    // With the word SESSION=1 the test home gets a fresh copy of the account, which is the way to try a signed-in client without touching the real one.
-    if (pieces_wanted() && [[NSString stringWithContentsOfFile:[documents stringByAppendingPathComponent:@"pieces-steam.txt"] encoding:NSUTF8StringEncoding error:nil] containsString:@"SESSION=1"])
-        for (NSString *n in @[@"config", @"userdata", @"appcache", @"local.vdf", @"registry.vdf"]) {
-            NSString *to = [steam_dir stringByAppendingPathComponent:n];
-            [fm removeItemAtPath:to error:nil];
-            if (clonefile([[home.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"home/Steam"] stringByAppendingPathComponent:n].fileSystemRepresentation,
-                          to.fileSystemRepresentation, 0)) probe_log("copy of %s: %s", n.UTF8String, strerror(errno));
-        }
+    if (pieces_wanted()) copy_session([home.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"home/Steam"]);
     NSString *usual = [home stringByAppendingPathComponent:@"Library/Application Support"];
     [fm createDirectoryAtPath:usual withIntermediateDirectories:YES attributes:nil error:nil];
     [fm removeItemAtPath:[usual stringByAppendingPathComponent:@"Steam"] error:nil];

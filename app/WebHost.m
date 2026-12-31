@@ -65,6 +65,10 @@ static WKWebView *view;
 static NSString *steam;
 static NSMutableArray *waiting;  // messages of Steam's for the page
 static bool page_ready;
+// Steam's screen is wider than the phone's, and what it is in is shown smaller. WebKit draws for the phone's density, so the view has the size that is seen
+// and the page is zoomed out in it: at full size every layer would be 45 MB, and iOS ends the page's process at 2 GB.
+static CGSize page_size;
+static CGFloat page_scale;
 
 // Main thread: everything that came since the last time goes in one call
 static void deliver(void) {
@@ -318,8 +322,8 @@ static bool all_out(int fd, const void *from, size_t n) {
         return;
     }
     if ([url.path isEqual:@"/__outer.html"]) {
-        [self answer:task file:@"outer.html" data:[@"<!doctype html><meta name=viewport content='width=device-width,user-scalable=no'><body style='margin:0;background:#000'>"
-                                                    dataUsingEncoding:NSUTF8StringEncoding]];
+        [self answer:task file:@"outer.html" data:[[NSString stringWithFormat:@"<!doctype html><meta name=viewport content='width=%.0f,initial-scale=%.5f,minimum-scale=%.5f,"
+            "maximum-scale=%.5f,user-scalable=no'><body style='margin:0;background:#000'>", page_size.width, page_scale, page_scale, page_scale] dataUsingEncoding:NSUTF8StringEncoding]];
         return;
     }
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -386,12 +390,26 @@ void web_host_start(UIView *in, NSString *folder) {
         NSString *before = [NSString stringWithFormat:@"window.__own=%@[0];", [[NSString alloc] initWithData:own encoding:NSUTF8StringEncoding]];
         [c.userContentController addUserScript:[[WKUserScript alloc] initWithSource:before injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
         [c.userContentController addUserScript:[[WKUserScript alloc] initWithSource:side injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO]];
-        view = [[WKWebView alloc] initWithFrame:in.bounds configuration:c];
+        CGSize s = UIScreen.mainScreen.bounds.size;
+        page_size = in.bounds.size;
+        page_scale = MIN(MAX(s.width, s.height) / page_size.width, MIN(s.width, s.height) / page_size.height);
+        view = [[WKWebView alloc] initWithFrame:CGRectMake(0, 0, page_size.width * page_scale, page_size.height * page_scale) configuration:c];
+        view.transform = CGAffineTransformMakeScale(1 / page_scale, 1 / page_scale);
+        view.center = CGPointMake(page_size.width / 2, page_size.height / 2);
         view.opaque = NO; view.backgroundColor = UIColor.clearColor;
         view.scrollView.scrollEnabled = NO; view.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
         view.navigationDelegate = host;
         if (@available(iOS 16.4, *)) view.inspectable = YES;
         [in addSubview:view];
+        // Development only: Documents/dev/web-run.js runs in Steam's own page, once, and its answer goes to the log.
+        NSString *script = [documents stringByAppendingPathComponent:@"dev/web-run.js"];
+        if ([NSFileManager.defaultManager fileExistsAtPath:script.stringByDeletingLastPathComponent])
+            [NSTimer scheduledTimerWithTimeInterval:.5 repeats:YES block:^(NSTimer *t) {
+                NSString *text = [NSString stringWithContentsOfFile:script encoding:NSUTF8StringEncoding error:nil];
+                if (!text.length || unlink(script.fileSystemRepresentation)) return;
+                [view callAsyncJavaScript:@"return await __try(code)" arguments:@{@"code": text} inFrame:nil inContentWorld:WKContentWorld.pageWorld
+                        completionHandler:^(id r, NSError *e) { probe_log("script: %s", [e ?: r ?: @"nothing" description].UTF8String); }];
+            }];
         [view loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://steamloopback.host/__outer.html"]]];
     });
     pthread_t t;

@@ -175,10 +175,12 @@
       }
     } };
   }
-  const register = (b, name, kind) => {
-    if (b.methods.has(name)) return;
-    b.methods.set(name, kind);
-    place(b.client, name, (...args) => invoke(b.id, name, kind, args));
+  // A window starts with what its opener has, and a call of such a function goes out as the opener's, until Steam registers it for the window too.
+  const register = (b, name, kind, by = b.id) => {
+    const had = b.methods.get(name);
+    if (had && (had.by === b.id || by !== b.id)) return;
+    b.methods.set(name, { kind, by });
+    place(b.client, name, (...args) => invoke(by, name, kind, args));
   };
   function newBrowser(id, name, frame) {
     const b = { id, name, frame, client: {}, methods: new Map() };
@@ -240,6 +242,7 @@
     });
     for (const side of ['width', 'height', 'availWidth', 'availHeight'])
       Object.defineProperty(w.screen, side, { configurable: true, get: () => (/width/i.test(side) ? innerWidth : innerHeight) });
+    Object.defineProperty(w, 'devicePixelRatio', { configurable: true, get: () => 1 });  // or Steam takes pictures three times as large
     const plain = () => { if (w.document?.documentElement) w.document.documentElement.style.webkitTextSizeAdjust = '100%'; };
     plain();
     setTimeout(plain, 1000);
@@ -298,14 +301,15 @@
     prepare(w);
     note(w, b.name || 'browser ' + id);
     listen(w);
-    if (w.location.host === 'steamloopback.host') { own = b; run(w, window.__own); }
+    if (b.url?.startsWith('https://steamloopback.host/')) { own = b;  // a window has no address of its own
+      run(w, window.__own); }
     w.open = (url, name, features) => openPopup(id, url, name, features);
   };
   function openPopup(parent, url, name, features) {
     const id = nextBrowser++;
     const f = newFrame(id, ++top);
     const b = newBrowser(id, name || '', f);
-    for (const [n, k] of browsers.get(parent)?.methods || []) register(b, n, k);
+    for (const [n, { kind, by }] of browsers.get(parent)?.methods || []) register(b, n, kind, by);
     document.body.appendChild(f);
     const w = f.contentWindow;
     window.__adopt(w, id);
@@ -370,6 +374,8 @@
   };
   let own;  // the browser with Steam's own page
   window.__run = (code) => { const w = own?.frame.contentWindow; if (w) run(w, code); };
+  // For development: a script's answer as text
+  window.__try = async (code) => { const w = own?.frame.contentWindow, r = await w.eval(code); return typeof r === 'string' ? r : JSON.stringify(r) ?? 'undefined'; };
   window.__status = () => JSON.stringify({
     browsers: [...browsers.values()].map((b) => [b.id, b.name, b.methods.size, (b.frame.contentDocument?.body?.innerText || '').slice(0, 160)]),
     calls: Object.keys(calls).length > 40 ? Object.keys(calls).length : calls,

@@ -369,7 +369,7 @@ void game_prepare(void) {
     if (shell_signed() && !prepared_windows()) return;
     // Steam has the install scripts of Windows games run by a program of its own from this folder, and writes what it is to do beside it.
     NSFileManager *fm = NSFileManager.defaultManager;
-    NSString *legacy = valve_for_windows(), *to = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"home/Steam/legacycompat"];
+    NSString *legacy = valve_for_windows(), *to = [@(getenv("STEAM_BASE_FOLDER")) stringByAppendingPathComponent:@"legacycompat"];
     [fm createDirectoryAtPath:to withIntermediateDirectories:YES attributes:nil error:nil];
     for (NSString *f in [fm contentsOfDirectoryAtPath:legacy error:nil]) {
         const char *at = [to stringByAppendingPathComponent:f].fileSystemRepresentation;

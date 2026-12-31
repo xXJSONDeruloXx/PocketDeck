@@ -46,7 +46,7 @@ static bool follow_order(void) {  // with the lock; whether the order has change
     uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     if (now - looked < 20000000) return false;
     looked = now;
-    if (!file) file = strdup([NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"home/Library/Application Support/Steam/config/virtualgamepadinfo.txt"].fileSystemRepresentation);
+    if (!file) file = strdup([@(getenv("HOME")) stringByAppendingPathComponent:@"Library/Application Support/Steam/config/virtualgamepadinfo.txt"].fileSystemRepresentation);
     struct stat is;
     if (stat(file, &is) || !memcmp(&is.st_mtimespec, &written, sizeof written)) return false;
     FILE *f = fopen(file, "r");
