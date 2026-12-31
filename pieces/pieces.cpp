@@ -269,6 +269,22 @@ bool active() { return pieces_arena; }
 const uint64_t *range() { static const uint64_t r[] = {uint64_t(first), uint64_t(kindsEnd)}; return r; }
 bool contains(uint64_t at) { return at - pieces_arena < kArena; }
 
+static bool discard(void *p, size_t size) {
+#ifdef _WIN32
+    return ::VirtualFree(p, size, MEM_DECOMMIT);
+#else
+    return mmap(p, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) == p;
+#endif
+}
+// A range is reusable only once both its words and its cells will read as zero.
+// Try both even if the first fails. A persistent failure costs capacity, never a live mapping.
+static bool resetRange(uint64_t at, size_t size) {
+    void *p = reinterpret_cast<void *>(at), *cells = cellOf(at);
+    const bool wordsReset = discard(p, size) || discard(p, size);
+    const bool cellsReset = discard(cells, size * 4) || discard(cells, size * 4);
+    return wordsReset && cellsReset;
+}
+
 void *allocate(size_t size) {
     size = (size + 0xffff) & ~size_t(0xffff);
     std::lock_guard g(memory);
@@ -276,10 +292,11 @@ void *allocate(size_t size) {
         if (it->second < size) continue;
         const uint64_t at = it->first;
         const size_t left = it->second - size;
-        if (!commit(at, size) || !commit(uint64_t(cellOf(at)), size * 4)) return nullptr;
+        const bool ready = commit(at, size) && commit(uint64_t(cellOf(at)), size * 4);
+        if (!ready && resetRange(at, size)) return nullptr;
         unused.erase(it);
         if (left) unused[at + size] = left;
-        return reinterpret_cast<void *>(at);
+        return ready ? reinterpret_cast<void *>(at) : nullptr;
     }
     return nullptr;
 }
@@ -287,12 +304,7 @@ void release(void *p, size_t size) {
     size = (size + 0xffff) & ~size_t(0xffff);
     uint64_t at = uint64_t(p);
     std::lock_guard g(memory);
-#ifdef _WIN32
-    ::VirtualFree(p, size, MEM_DECOMMIT);
-    ::VirtualFree(cellOf(at), size * 4, MEM_DECOMMIT);
-#else
-    for (auto [a, n] : {std::pair {at, size}, std::pair {uint64_t(cellOf(at)), size * 4}}) mmap(reinterpret_cast<void *>(a), n, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
-#endif
+    if (!resetRange(at, size)) return;
     auto next = unused.lower_bound(at);
     if (next != unused.end() && next->first == at + size) { size += next->second; next = unused.erase(next); }
     if (next != unused.begin()) {
