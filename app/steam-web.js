@@ -166,9 +166,16 @@
     tell('create', o.strUserAgentIdentifier || 'Valve Steam Client', o.strInitialURL || 'about:blank');
     log(`view ${id} created: ${o.strName || ''}`);
     const focus = (on) => {
-      if ((typesTo === v) === on) return;
+      if (!views.has(id) || (typesTo === v) === on) return;
       typesTo = on ? v : null;
-      setTimeout(() => v.emit('focus-changed', on), 0);
+      setTimeout(() => { if (views.has(id)) v.emit('focus-changed', on); }, 0);
+    };
+    v.destroy = () => {
+      if (!views.delete(id)) return;
+      if (typesTo === v) typesTo = null;
+      listeners.clear();
+      v.steamUrl = null;
+      tell('destroy');
     };
     const own = {
       on(name, f) { if (!listeners.has(name)) listeners.set(name, new Set()); listeners.get(name).add(f); },
@@ -184,7 +191,7 @@
       AddHeader: (name, value) => tell('header', String(name), String(value)),
       SetSteamURLCallback: (f) => { v.steamUrl = f; },
       DialogResponse: (yes) => tell('answer', !!yes),
-      __end() { focus(false); views.delete(id); tell('destroy'); watch(); },
+      __end() { v.destroy(); watch(); },
     };
     // The rest, such as Glass or a keyboard in VR, has no meaning here.
     return new Proxy(own, { get: (t, k) => (k === 'then' || typeof k === 'symbol' ? undefined : (t[k] ??= () => undefined)) });
@@ -389,7 +396,7 @@
     for (const [key, entry] of functions) if (entry.owner === id) functions.delete(key);
     if (own === b) own = null;
     b.frame.onload = null;
-    for (const [n, v] of views) if (v.browser === id) { if (typesTo === v) typesTo = null; views.delete(n); v.tell('destroy'); }
+    for (const v of views.values()) if (v.browser === id) v.destroy();
     watch();
     b.frame.remove();
     if (!fromSteam) send(CMD.Close, id, new Writer().int(1, id));

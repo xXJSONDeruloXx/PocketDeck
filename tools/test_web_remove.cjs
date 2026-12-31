@@ -77,3 +77,26 @@ assert.equal(host.functions.size, 0);
 root.client.Test.Wait();
 root.client.Window.Close();
 assert.equal(host.functions.size, 0);
+
+// A deferred focus notification must not revive a view after its owner goes away.
+create(); create();
+const dead = host.clients.get(5).client.BrowserView.Create();
+const survivor = host.clients.get(6).client.BrowserView.Create();
+const events = [];
+dead.on('focus-changed', () => events.push('stale'));
+survivor.on('focus-changed', () => events.push('live'));
+dead.SetFocus(true);
+remove(5);
+survivor.SetFocus(true);
+dead.SetFocus(true);
+dead.__end();
+pending.splice(0).forEach(f => f());
+host.__type(65, 'A', 'a');
+const typed = messages.filter(m => m.do === 'type').map(m => m.view);
+console.log('focus', events, 'typed', typed, 'destroyed', destroys());
+assert.deepEqual(events, ['live']);
+assert.deepEqual(typed, [4]);
+assert.deepEqual(destroys(), [1, 2, 3]);
+survivor.__end(); survivor.__end();
+remove(6);
+assert.deepEqual(destroys(), [1, 2, 3, 4]);
