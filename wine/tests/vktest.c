@@ -245,6 +245,7 @@ static void test_texels(void) {
         float want = i < 48 ? (64 + i - 127) / 127.f : 9, off = got[i] - want;
         wrong += off > 0.001f || off < -0.001f;
     }
+    failures += wrong != 0;
     printf("vktest: typed buffer %s (%d wrong, first %.3f, after the end %.0f)\n", wrong ? "FAILED" : "ok", wrong, got[0], got[48]);
     fflush(stdout);
 }
