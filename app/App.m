@@ -424,7 +424,7 @@ static void run(void) {
     if (!shell_signed() && ![NSFileManager.defaultManager fileExistsAtPath:[documents stringByAppendingPathComponent:@"debugger.txt"]]) shell_leave_debugger();
     int (*start)(int, const char **, void *) = valve_symbol("steamui.dylib", "SteamDllMainEx");
     NSMutableArray *args = [@[@"steam_osx", @"-noverifyfiles", @"-nobootstrapupdate", @"-skipinitialbootstrap", @"-gamepadui", @"-nocrashdialog"] mutableCopy];
-    NSString *extra = [NSString stringWithContentsOfFile:[documents stringByAppendingPathComponent:@"args.txt"] encoding:NSUTF8StringEncoding error:nil];
+    NSString *extra = shell_development() ? [NSString stringWithContentsOfFile:[documents stringByAppendingPathComponent:@"args.txt"] encoding:NSUTF8StringEncoding error:nil] : nil;
     for (NSString *s in [extra componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]) if (s.length) [args addObject:s];
     static const char *argv[64];
     int argc = 0;
@@ -489,7 +489,7 @@ EX void app_start(UIWindow *window, NSString *valve) {
     [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *x) { cef_host_fit(); }];
     [NSTimer scheduledTimerWithTimeInterval:10 repeats:YES block:^(NSTimer *x) { watch_memory(); dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         tell_memory();
-        if (!unlink([documents stringByAppendingPathComponent:@"sample.txt"].fileSystemRepresentation)) sample_threads();
+        if (shell_development() && !unlink([documents stringByAppendingPathComponent:@"sample.txt"].fileSystemRepresentation)) sample_threads();
     }); }];
     NSThread *t = [[NSThread alloc] initWithBlock:^{ run(); }];
     t.stackSize = 16 << 20;

@@ -11,6 +11,7 @@
 #include <sys/socket.h>
 
 extern void probe_log(const char *fmt, ...);
+extern bool shell_development(void);
 extern void *valve_at(const char *library, uint64_t offset);  // ValveLoad.m
 extern NSString *steam_page_script(void);                     // CefHost.m
 extern bool steam_page_said(const char *text, size_t n);
@@ -424,7 +425,7 @@ void web_host_start(UIView *in, NSString *folder) {
         [c.userContentController addScriptMessageHandler:host name:@"host"];
         // Development only: a newer page side in Documents goes before the app's own.
         NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0];
-        NSString *side = [NSString stringWithContentsOfFile:[documents stringByAppendingPathComponent:@"dev/steam-web.js"] encoding:NSUTF8StringEncoding error:nil] ?: @(steam_web_js);
+        NSString *side = (shell_development() ? [NSString stringWithContentsOfFile:[documents stringByAppendingPathComponent:@"dev/steam-web.js"] encoding:NSUTF8StringEncoding error:nil] : nil) ?: @(steam_web_js);
         NSData *own = [NSJSONSerialization dataWithJSONObject:@[steam_page_script()] options:0 error:nil];
         NSString *before = [NSString stringWithFormat:@"window.__own=%@[0];", [[NSString alloc] initWithData:own encoding:NSUTF8StringEncoding]];
         [c.userContentController addUserScript:[[WKUserScript alloc] initWithSource:before injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
@@ -438,12 +439,12 @@ void web_host_start(UIView *in, NSString *folder) {
         view.opaque = NO; view.backgroundColor = UIColor.clearColor;
         view.scrollView.scrollEnabled = NO; view.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
         view.navigationDelegate = host;
-        if (@available(iOS 16.4, *)) view.inspectable = YES;
+        if (@available(iOS 16.4, *)) view.inspectable = shell_development();
         [in addSubview:view];
         browser_views_start(in, view, page_scale, call);
         // Development only: Documents/dev/web-run.js runs in Steam's own page, once, and its answer goes to the log.
         NSString *script = [documents stringByAppendingPathComponent:@"dev/web-run.js"];
-        if ([NSFileManager.defaultManager fileExistsAtPath:script.stringByDeletingLastPathComponent])
+        if (shell_development() && [NSFileManager.defaultManager fileExistsAtPath:script.stringByDeletingLastPathComponent])
             [NSTimer scheduledTimerWithTimeInterval:.5 repeats:YES block:^(NSTimer *t) {
                 NSString *text = [NSString stringWithContentsOfFile:script encoding:NSUTF8StringEncoding error:nil];
                 if (!text.length || unlink(script.fileSystemRepresentation)) return;

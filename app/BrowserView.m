@@ -5,6 +5,7 @@
 #include "BrowserView.h"
 
 extern void probe_log(const char *fmt, ...);
+extern bool shell_development(void);
 
 static NSMutableDictionary<NSNumber *, BrowserView *> *views;
 static UIView *parent;
@@ -64,7 +65,7 @@ static NSString *json(NSArray *a) {
     web.hidden = YES;
     [self width:parent.bounds.size.width];
     web.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
-    if (@available(iOS 16.4, *)) web.inspectable = YES;
+    if (@available(iOS 16.4, *)) web.inspectable = shell_development();
     web.opaque = NO; web.backgroundColor = web.scrollView.backgroundColor = [UIColor colorWithRed:.09 green:.11 blue:.14 alpha:1];  // until a page has painted
     [parent insertSubview:web belowSubview:cover];
     for (NSString *k in @[@"title", @"canGoBack", @"canGoForward", @"URL"]) [web addObserver:self forKeyPath:k options:0 context:NULL];
