@@ -1,0 +1,33 @@
+const fs = require('node:fs'), assert = require('node:assert/strict'), vm = require('node:vm');
+const src = fs.readFileSync(process.argv[2] || 'app/steam-web.js', 'utf8');
+const part = src.slice(src.indexOf('  const COLUMNS ='), src.indexOf('  const watch ='));
+const messages = [];
+let queries = 0, reads = 0, blocked = false, x = 0;
+const box = { getBoundingClientRect() { reads++; return { x, y:0, width:200, height:120 }; } };
+const cover = { tagName:'BUTTON', getBoundingClientRect() { reads++; return {x:0, y:0, width:15, height:30}; } };
+const frame = {style: {}, contentDocument: { defaultView:{getComputedStyle:()=>({})}, elementsFromPoint:px=>blocked && px < 100 ? [cover,box] : [box] }};
+const view = { browser:1, shown:true, bounds:[0,0,200,120], tell:(kind,mask,cols)=>messages.push([kind,mask,cols]) };
+const look = vm.runInNewContext(part+'\nlook', {views:new Map([[1,view]]), browsers:new Map([[1,{frame}]]),document:{elementFromPoint:()=>{
+  queries++;
+  return frame.style.visibility === 'hidden' ? null : frame;
+}}});
+look(); assert.deepEqual(messages.pop(), ['holes','1'.repeat(240),20]);
+const first = reads;
+look(); assert.equal(messages.length,0);
+blocked=true; look(); assert.equal(messages.pop()[1], '00000000001111111111'.repeat(12));
+blocked=false; x=10; look(); assert.equal(messages.pop()[1], '0'.repeat(240));
+view.bounds[0]=10; look(); assert.equal(messages.pop()[1], '1'.repeat(240));
+view.shown=false; look(); assert.equal(messages.length,0);
+console.log('rect reads, first scan:', first);
+assert.equal(first, 1);
+
+view.shown=true;
+frame.style.visibility='hidden';
+queries=0;
+look(); assert.equal(messages.pop()[1], '0'.repeat(240));
+look(); assert.equal(messages.length,0);
+console.log('point queries in two hidden scans:', queries);
+assert.equal(queries,0);
+frame.style.visibility='';
+look(); assert.equal(messages.pop()[1], '1'.repeat(240));
+assert.equal(queries,240);
