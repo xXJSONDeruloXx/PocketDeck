@@ -75,7 +75,7 @@
     return null;
   }
   const isBuffer = (v) => /ArrayBuffer\]$/.test(Object.prototype.toString.call(v));
-  function fromValue(v, seen) {
+  function fromValue(v, seen, owner) {
     const w = new Writer();
     if (typeof v === 'boolean') w.int(1, v ? 1 : 0);
     else if (typeof v === 'number') {
@@ -84,14 +84,14 @@
       else w.double(4, v);
     } else if (typeof v === 'string') w.string(5, v);
     else if (typeof v === 'bigint') w.string(5, String(v));
-    else if (typeof v === 'function') { const id = keep({ run: v }); seen?.push(id); w.int(6, id); }
+    else if (typeof v === 'function') { const id = keep({ owner, run: v }); seen?.push(id); w.int(6, id); }
     else if (v == null) { /* an empty value is null */ }
     else if (isBuffer(v)) w.bytes(12, new Uint8Array(v));
     else if (ArrayBuffer.isView(v)) w.bytes(12, new Uint8Array(v.buffer, v.byteOffset, v.byteLength));
-    else if (Array.isArray(v) || typeof v.length === 'number') { w.int(8, 1); for (const x of Array.from(v)) w.bytes(9, fromValue(x, seen)); }
+    else if (Array.isArray(v) || typeof v.length === 'number') { w.int(8, 1); for (const x of Array.from(v)) w.bytes(9, fromValue(x, seen, owner)); }
     else {
       w.int(10, 1);
-      for (const [k, x] of Object.entries(v)) w.bytes(11, new Writer().string(1, k).bytes(2, fromValue(x, seen)).done());
+      for (const [k, x] of Object.entries(v)) w.bytes(11, new Writer().string(1, k).bytes(2, fromValue(x, seen, owner)).done());
     }
     return w.done();
   }
@@ -239,10 +239,10 @@
     const last = path.pop();
     path.reduce((o, k) => (o[k] ??= {}), client)[last] = f;
   };
-  function invoke(browser, name, kind, args) {
+  function invoke(browser, name, kind, args, owner) {
     calls[name] = (calls[name] || 0) + 1;
     const used = [];
-    const values = args.map((a) => fromValue(a, used));
+    const values = args.map((a) => fromValue(a, used, owner));
     let result;
     if (kind === KIND.PROMISE)
       result = new Promise((resolve, reject) => {
@@ -250,7 +250,7 @@
         const ids = [];
         const once = (settle) => (...a) => { for (const id of ids) functions.delete(id); settle(...a); };
         const pair = { resolve: once(resolve), reject: once(reject) };
-        for (const k of ['resolve', 'reject']) ids.push(keep({ run: pair[k], ...pair, waiting: k === 'resolve' && name }));
+        for (const k of ['resolve', 'reject']) ids.push(keep({ owner, run: pair[k], ...pair, waiting: k === 'resolve' && name }));
         const w = new Writer().int(10, 1);
         ['resolve', 'reject'].forEach((k, i) => w.bytes(11, new Writer().string(1, k).bytes(2, new Writer().int(6, ids[i]).done()).done()));
         values.push(w.done());
@@ -271,7 +271,7 @@
     const had = b.methods.get(name);
     if (had && (had.by === b.id || by !== b.id)) return;
     b.methods.set(name, { kind, by });
-    place(b.client, name, (...args) => invoke(by, name, kind, args));
+    place(b.client, name, (...args) => invoke(by, name, kind, args, b.id));
   };
   function newBrowser(id, name, frame) {
     const b = { id, name, frame, client: {}, methods: new Map() };
@@ -385,6 +385,8 @@
       b.frame.contentWindow?.dispatchEvent(new Event('beforeunload'));
       b.frame.contentWindow?.dispatchEvent(new Event('unload'));
     }
+    // A popup can route calls through its opener. Their callbacks still belong to the popup.
+    for (const [key, entry] of functions) if (entry.owner === id) functions.delete(key);
     if (own === b) own = null;
     b.frame.onload = null;
     for (const [n, v] of views) if (v.browser === id) { if (typesTo === v) typesTo = null; views.delete(n); v.tell('destroy'); }
