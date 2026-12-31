@@ -357,7 +357,9 @@ static id<MTLTexture> filter_source(id<MTLTexture> texture) {
     id<CAMetalDrawable> to = [_layer filter:self in:commands];
     NSArray<MTLDrawablePresentedHandler> *handlers = _handlers;
     if (to) {
+#if !TARGET_OS_SIMULATOR
         for (MTLDrawablePresentedHandler f in handlers) [to addPresentedHandler:f];
+#endif
         [commands presentDrawable:to];
     } else [commands addCompletedHandler:^(id<MTLCommandBuffer> b) { for (MTLDrawablePresentedHandler f in handlers) f(self); }];
     [commands commit];

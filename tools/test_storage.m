@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // What the storage page lists and deletes, in a made-up folder; runs on a Mac. "show <folder> [title...]" lists a copy of the app's folder instead, and deletes the titles given.
-//   clang -fobjc-arc -Iapp -framework Foundation tools/test_storage.m -o test_storage && ./test_storage
+//   clang -fobjc-arc -Iapp -framework Foundation tools/test_storage.m tools/stand-ins.m -o test_storage && ./test_storage
 #import <Foundation/Foundation.h>
 #include <sys/clonefile.h>
 static NSString *root;
