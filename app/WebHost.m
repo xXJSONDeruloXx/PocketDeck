@@ -69,7 +69,11 @@ static NSString *const HOST = @"steamloopback.host";  // where Steam's pages mus
 @interface SteamPages : WKWebView
 @end
 @implementation SteamPages
-- (UIView *)hitTest:(CGPoint)p withEvent:(UIEvent *)e { return browser_view_at([self convertPoint:p toView:self.superview]) ? nil : [super hitTest:p withEvent:e]; }
+- (UIView *)hitTest:(CGPoint)p withEvent:(UIEvent *)e {
+    if (browser_view_at([self convertPoint:p toView:self.superview])) return nil;
+    if (!self.isFirstResponder) [self becomeFirstResponder];  // as after a tap on a web site. Without it the page marks nothing as focused
+    return [super hitTest:p withEvent:e];
+}
 @end
 static WebHost *host;
 static WKWebView *view;
@@ -290,7 +294,7 @@ void web_host_over(bool on), web_host_night(NSArray *colour);
     else if (b[@"view"]) browser_view_do(b);
     else if (b[@"cookie"]) { NSArray *k = b[@"cookie"]; browser_view_cookie(k[0], k[1], k[2], k[3], [k[4] unsignedIntValue], [k[5] boolValue], [k[6] boolValue]); }
     else if (b[@"analog"]) menu_pad_analog([b[@"analog"] boolValue]);
-    else if (b[@"ready"]) { probe_log("web: page ready"); page_ready = true; deliver(); web_host_over(over_game); web_host_night(night_colour); }
+    else if (b[@"ready"]) { probe_log("web: page ready"); page_ready = true; [view becomeFirstResponder]; deliver(); web_host_over(over_game); web_host_night(night_colour); }
     else if (b[@"routes"]) {
         base = b[@"base"]; routes = b[@"routes"];
         probe_log("web: pages come from %s, %d routes", base.UTF8String, (int)routes.count);
@@ -422,6 +426,7 @@ void web_host_start(UIView *in, NSString *folder) {
         WKWebViewConfiguration *c = [WKWebViewConfiguration new];
         c.allowsInlineMediaPlayback = YES; c.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
         c.websiteDataStore = WKWebsiteDataStore.defaultDataStore;
+        c.preferences.textInteractionEnabled = NO;  // text that iOS marks for copying takes every touch after it
         [c.userContentController addScriptMessageHandler:host name:@"host"];
         // Development only: a newer page side in Documents goes before the app's own.
         NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0];
