@@ -435,9 +435,12 @@ extern "C" void *valve_pieces_symbol(const char *library, const char *name) {
     Image *i = called(library);
     return i ? reinterpret_cast<void *>(way(exported(i, (std::string("_") + name).c_str()), i->group ? kObject : 0)) : nullptr;
 }
+#ifndef PIECES_NO_TEST // the program around a client for tests
 #define main valve_main
 extern "C"
 #endif
+#endif
+#ifndef PIECES_NO_TEST
 int main(int argc, char **argv, char **env) {
     if (!ready()) return 1;
     int n = 1;
@@ -467,3 +470,4 @@ int main(int argc, char **argv, char **env) {
     fflush(nullptr);
     _exit(r);
 }
+#endif

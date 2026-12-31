@@ -242,6 +242,9 @@ void shell_notes(void) {
 EX bool shell_unlocked(void) { return has_debugger(); }
 static bool signed_mode;
 EX bool shell_signed(void) { return signed_mode; }
+// The app that needs no unlock (STANDALONE=1 build.sh): all code comes signed in it, and Valve's files are only data for it.
+EX bool shell_standalone(void) { return [[NSBundle.mainBundle objectForInfoDictionaryKey:@"DDStandalone"] boolValue]; }
+EX bool shell_development(void) { return !shell_standalone() || [[NSBundle.mainBundle objectForInfoDictionaryKey:@"DDDevelopment"] boolValue]; }
 NSString *shell_signed_start(UIWindow *window, NSString *valve, bool prepare) {
     if (has_debugger()) return @"Close the debugger and start DroidDeck again.";
     signed_mode = true;
@@ -249,7 +252,7 @@ NSString *shell_signed_start(UIWindow *window, NSString *valve, bool prepare) {
     NSString *path = [run_folder stringByAppendingPathComponent:@"app.dylib"];
     // Development only: one that is signed too, but not part of the installed app
     NSString *dev = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"dev/signed/app.dylib"];
-    if (!prepare && [NSFileManager.defaultManager fileExistsAtPath:dev]) path = dev;
+    if (!prepare && shell_development() && [NSFileManager.defaultManager fileExistsAtPath:dev]) path = dev;
     void *app = dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL);
     if (!app) return @(dlerror());
     note("signed mode, debugger absent, %s", prepare ? "preparing libraries" : "launching Steam");

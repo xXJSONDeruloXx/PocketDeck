@@ -1,4 +1,4 @@
-"""Makes Windows files for ARM64 run from signed pages: signed.py <to> <file or folder>...
+"""Makes Windows files for ARM64 run from signed pages: signed.py [--marks] <to> <file or folder or @list of them>...
 
 iOS runs only pages of signed files, unchanged. So everything that Wine otherwise changes in the code while it loads a file is done here:
 - iOS does not keep x18, where Windows code has its thread block. Each use of it goes through a small piece of code behind the section that reads the block
@@ -6,8 +6,11 @@ iOS runs only pages of signed files, unchanged. So everything that Wine otherwis
 - The code may not hold addresses, which depend on where the file lies.
 The changed files go to <to>, and the code of all of them to <to>/code.dylib, which is to be signed. A file says in the unused part of its DOS header where
 its code is in there, and Wine maps it from there to where it would lie anyway. So any number of processes run the same code, each with data of its own.
+With --marks the files are not written. <to>/marks.json has what is to change in the header of each: its size, its SHA-256, and places with their new
+bytes. All else that is different is code, which nothing reads from the file. The app puts the marks in on the phone (app/SignedProton.h).
 """
 import hashlib
+import json
 import multiprocessing
 import pathlib
 import re
@@ -271,6 +274,23 @@ def library(parts):
     return bytes(parts) + bytes(8)
 
 
+def marks(name, a, b):
+    nt = struct.unpack_from("<I", a, 0x3C)[0]
+    count, table = struct.unpack_from("<H", a, nt + 6)[0], nt + 24 + struct.unpack_from("<H", a, nt + 20)[0]
+    patches = [[0x28, bytes(b[0x28:0x3C]).hex()]]
+    head = bytearray(b[: table + 40 * count])
+    head[0x28:0x3C] = a[0x28:0x3C]
+    for i in range(count):
+        at = table + 40 * i
+        if head[at + 8 : at + 12] != a[at + 8 : at + 12]:  # how far the code reaches
+            patches.append([at + 8, bytes(head[at + 8 : at + 12]).hex()])
+        head[at + 8 : at + 12] = a[at + 8 : at + 12]
+        head[at + 16 : at + 24] = a[at + 16 : at + 24]  # its place in the changed file
+    if head != a[: len(head)]:
+        raise SystemExit(f"{name}: something else in the header is different")
+    return [len(a), hashlib.sha256(a).hexdigest(), patches]
+
+
 def prepared(path):
     try:
         return path, convert(path.read_bytes(), path.name), None
@@ -279,9 +299,13 @@ def prepared(path):
 
 
 if __name__ == "__main__":
+    only = sys.argv[1] == "--marks"
+    if only:
+        del sys.argv[1]
     to = pathlib.Path(sys.argv[1])
     to.mkdir(parents=True, exist_ok=True)
-    paths = [f for a in map(pathlib.Path, sys.argv[2:]) for f in (sorted(a.iterdir()) if a.is_dir() else [a])]
+    given = [n for a in sys.argv[2:] for n in (pathlib.Path(a[1:]).read_text().splitlines() if a[0] == "@" else [a])]
+    paths = [f for a in map(pathlib.Path, given) for f in (sorted(a.iterdir()) if a.is_dir() else [a])]
     parts, files, left = bytearray(PAGE), [], []
     with multiprocessing.Pool(min(12, len(paths))) as pool:
         for path, done, why in pool.imap(prepared, paths):
@@ -290,9 +314,10 @@ if __name__ == "__main__":
                 continue
             out, body, rva = done
             if not body:  # it has no code
-                (to / path.name).write_bytes(out)
+                if not only:
+                    (to / path.name).write_bytes(out)
                 continue
-            files.append((path.name, out, len(parts), rva, len(body)))
+            files.append((path, out, len(parts), rva, len(body)))
             parts += body
     mark = hashlib.sha256(parts[PAGE:]).digest()[:4]  # the same in the library and in each file made with it
     code = bytearray(library(parts))
@@ -301,8 +326,14 @@ if __name__ == "__main__":
         if not rva:  # the header is in there too
             struct.pack_into("<4sIII4s", code, at + 0x28, MAGIC, at, rva, size, mark)
     (to / "code.dylib").write_bytes(code)
-    for name, out, at, rva, size in files:
+    changes = {}
+    for path, out, at, rva, size in files:
         struct.pack_into("<4sIII4s", out, 0x28, MAGIC, at, rva, size, mark)
-        (to / name).write_bytes(out)
+        if only:
+            changes[path.name] = marks(path.name, path.read_bytes(), out)
+        else:
+            (to / path.name).write_bytes(out)
+    if only:
+        (to / "marks.json").write_text(json.dumps(changes, separators=(",", ":")))
     print("\n".join(left))
     print(f"code.dylib: {len(files)} files, {len(code) >> 10} KB; {len(left)} left out")

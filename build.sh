@@ -3,6 +3,8 @@
 # iPhoneOS SDK (src/sdks/*.sdk, or SDK=) elsewhere.
 #   build.sh code       only the code that dev.sh copies to the phone: build/app.dylib and build/libMacShim.dylib
 #   VERSION=1.2.3 build.sh
+#   PIECES=<library.S>  makes that library of signed pieces (pieces/) into pieces.dylib and puts Steam's loader into app.dylib. With STANDALONE=<folder> as well the result is
+#                       build/DroidDeck-standalone.ipa, the app that needs no unlock, see app/pack.py
 set -e
 cd "$(dirname "$0")"
 here=$(pwd -W 2>/dev/null || pwd)  # with a drive on Windows
@@ -48,7 +50,19 @@ objects() { for f in "$@"; do echo build/$f.o; done; }
 sed 's/_REAL$//' build/sdl/names.txt >> build/have.txt
 $PY app/genstubs.py app/stand-ins.txt build/have.txt build/Stubs.m app/stand-ins-data.txt >/dev/null
 "${CC[@]}" "${FLAGS[@]}" "${LIB[@]}" "${FRAMEWORKS[@]}" -install_name @rpath/libMacShim.dylib $(objects "${SHIM[@]}") build/Stubs.m "${SDL[@]}" -framework CoreMotion -Wl,-dead_strip -o build/libMacShim.dylib
-"${CC[@]}" "${FLAGS[@]}" "${LIB[@]}" "${FRAMEWORKS[@]}" -install_name @rpath/app.dylib $(objects "${APP[@]}") "${MANGO[@]}" -lc++ -lz -o build/app.dylib
+PARTS=()
+if [ -n "$PIECES" ]; then
+  native() { if command -v cygpath >/dev/null; then cygpath -m "$1"; else echo "$1"; fi; }
+  CXX=("${CC[@]}" -x c++ --target=arm64-apple-ios16.0 -std=c++20 -O2 -DPIECES_MAC -DPIECES_APP -DPIECES_NO_TEST -Wno-deprecated -Ipieces -Ipieces/mac)
+  ASM=("${CC[@]}" --target=arm64-apple-ios16.0)
+  [ "$(cat build/pieces.from 2>/dev/null)" = "$PIECES" ] && [ build/pieces-library.o -nt "$PIECES" ] || { "${ASM[@]}" -c "$(native "$PIECES")" -o build/pieces-library.o; echo "$PIECES" > build/pieces.from; }
+  "${ASM[@]}" -c pieces/mac/enter.S -o build/pieces-enter.o
+  "${CXX[@]}" -c pieces/pieces.cpp -o build/pieces.o
+  "${CXX[@]}" -c pieces/mac/valve.cpp -o build/pieces-valve.o
+  "${CC[@]}" --target=arm64-apple-ios16.0 "${LIB[@]}" -install_name @rpath/pieces.dylib build/pieces-library.o build/pieces.o -lc++ -o build/pieces.dylib
+  PARTS=(build/pieces-enter.o build/pieces-valve.o build/pieces.dylib -framework Security -framework SystemConfiguration -lobjc)
+fi
+"${CC[@]}" "${FLAGS[@]}" "${LIB[@]}" "${FRAMEWORKS[@]}" -install_name @rpath/app.dylib $(objects "${APP[@]}") "${MANGO[@]}" "${PARTS[@]}" -lc++ -lz -o build/app.dylib
 [ "$1" = code ] && exit
 
 # The helper that unlocks the app, and its Rust part, of which the app has the pairing
@@ -62,4 +76,5 @@ RUST=(build/unlock-ios/aarch64-apple-ios/release/libunlock.a -framework Security
 if command -v codesign >/dev/null; then codesign -f -s - --entitlements app/DroidDeck.entitlements build/DroidDeck
 else $PY app/sign.py build/DroidDeck DroidDeck app/DroidDeck.entitlements; fi
 # With Steam's signed files the package must not be mistaken for one to publish.
-$PY app/pack.py "build/DroidDeck${LOCAL_SIGNED_STEAM:+-local}.ipa" "${VERSION:-0.0.0}"
+[ -z "$STANDALONE" ] || [ -n "$PIECES" ] || { echo "STANDALONE needs PIECES"; exit 1; }
+$PY app/pack.py "build/DroidDeck${LOCAL_SIGNED_STEAM:+-local}${STANDALONE:+-standalone}.ipa" "${VERSION:-0.0.0}"

@@ -357,7 +357,8 @@ NSString *valve_use(NSString *steam) {
 // Our part of Wine, which runs Windows games: windows-pack.json says where it is and what its hash is. It is downloaded once for every new one. In the app itself
 // it made virus scanners on PCs, which know few of Wine's files, take the whole app away from those who install it from there.
 #import "WindowsFolder.h"
-static NSString *windows_folder(void) { return classic_windows(); }
+extern bool shell_standalone(void);
+static NSString *windows_folder(void) { return shell_standalone() ? signed_windows() : classic_windows(); }
 static NSDictionary *windows_pack(void) {
     NSData *d = [NSData dataWithContentsOfFile:[NSBundle.mainBundle pathForResource:@"windows-pack" ofType:@"json"]];
     id pack = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
@@ -367,7 +368,7 @@ static NSDictionary *windows_pack(void) {
 // it uses for session reset before accepting a cache or swapping it in.
 static bool wine_files(NSString *dir) {
     struct stat st;
-    for (NSString *name in @[@"libwindows.dylib", @"windows.state"])
+    for (NSString *name in shell_standalone() ? @[@"aarch64-windows/ntdll.dll", @"cacert.pem"] : @[@"libwindows.dylib", @"windows.state"])
         if (lstat([dir stringByAppendingPathComponent:name].fileSystemRepresentation, &st) ||
             !S_ISREG(st.st_mode) || st.st_size <= 0) return false;
     return true;

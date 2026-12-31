@@ -332,10 +332,9 @@ static bool load_pieces(int i) {
     for_game = false;
     return good;
 }
-bool valve_pieces(void) {
+bool valve_pieces(NSString *folder, NSString *text) {
     extern char **environ;
-    packages = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"valve/1797911173"];
-    NSString *text = [NSString stringWithContentsOfFile:[packages.stringByDeletingLastPathComponent.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"pieces-steam.txt"] encoding:NSUTF8StringEncoding error:nil];
+    packages = folder;
     for (NSString *s in [text componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]) if ([s containsString:@"="]) putenv(strdup(s.UTF8String));
     const char *paths[FILES];
     int n = 0;

@@ -1,6 +1,9 @@
 """pack.py <out.ipa> <version>: puts the built program and its files into an app package.
 
-LOCAL_SIGNED_STEAM: a folder of tools/prepare_steam.py. Its files are Valve's, so such a package is for one's own phone only."""
+LOCAL_SIGNED_STEAM: a folder of tools/prepare_steam.py. Its files are Valve's, so such a package is for one's own phone only.
+STANDALONE: a folder of tools/stage_standalone.py. The app then needs no unlock and brings the code for Windows games. Their files are
+a download like the usual ones (WINDOWS_PACK, a windows-pack.json for them), and of Steam it has the list of the packages to download (STEAM_PACKAGES, a steam-packages.json of tools/pin_steam.py). DEVELOPMENT=1 keeps the ways in for tests."""
+import json
 import os
 import plistlib
 import re
@@ -13,10 +16,22 @@ with open(os.path.join(app, "Info.plist"), "rb") as f:
     info = plistlib.load(f)
 info["CFBundleShortVersionString"] = version
 info["CFBundleVersion"] = os.environ.get("BUILD_NUMBER", "1")
+standalone = os.environ.get("STANDALONE")
+if standalone:
+    info["DDStandalone"] = True
+    if os.environ.get("DEVELOPMENT"):
+        info["DDDevelopment"] = True
+    for key in ("LSApplicationQueriesSchemes", "NSBonjourServices"):  # only for unlocking
+        info.pop(key, None)
+    info["NSLocalNetworkUsageDescription"] = "Steam looks for other Steam devices on this network."
 files = [os.path.join(build, n) for n in ("DroidDeck", "app.dylib", "libMacShim.dylib")]
 files += [os.path.join(app, n) for n in sorted(os.listdir(app)) if n.endswith(".png") or n in ("angle.metal", "unlock.js", "windows-pack.json", "DroidDeck Mobile Data.shortcut")]
 files += [os.path.join(app, "..", n) for n in ("LICENSE", "NOTICE.md")]
+if standalone:
+    files = [f for f in files if os.path.basename(f) not in ("unlock.js", *(["windows-pack.json"] if os.environ.get("WINDOWS_PACK") else []), "DroidDeck Mobile Data.shortcut", "angle.metal")]
 steam = os.environ.get("LOCAL_SIGNED_STEAM")
+if steam and standalone:
+    raise SystemExit("The app that needs no unlock has no files of Valve's")
 if steam and os.environ.get("CI"):
     raise SystemExit("Steam's libraries are for personal builds only")
 if steam:  # the app and these libraries have to agree on the names of what the app answers, or Steam never starts
@@ -27,18 +42,34 @@ if steam:  # the app and these libraries have to agree on the names of what the 
     old = [n for n in owned if n[0].islower() and b"\0_%s\0" % n.encode() in client and b"_Z%s\0" % n[1:].encode() not in client]
     if old:
         raise SystemExit("Steam's libraries were prepared by an older app, prepare them again: " + " ".join(old))
-with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=int(os.environ.get("LEVEL", "9"))) as z:
     def add(name, data, mode):
         entry = zipfile.ZipInfo("Payload/DroidDeck.app/" + name, (2026, 1, 1, 0, 0, 0))
         entry.create_system, entry.external_attr, entry.compress_type = 3, (0o100000 | mode) << 16, zipfile.ZIP_DEFLATED
         z.writestr(entry, data)
     add("Info.plist", plistlib.dumps(info, fmt=plistlib.FMT_BINARY), 0o644)
-    with open(os.path.join(app, "..", "unlock", "Info.plist"), "rb") as f:
-        helper = plistlib.load(f)
-    helper.update({k: info[k] for k in ("CFBundleShortVersionString", "CFBundleVersion")})
-    add("PlugIns/Unlock.appex/Info.plist", plistlib.dumps(helper, fmt=plistlib.FMT_BINARY), 0o644)
-    with open(os.path.join(build, "UnlockHelper"), "rb") as f:
-        add("PlugIns/Unlock.appex/Unlock", f.read(), 0o755)
+    if standalone:
+        with open(os.environ["STEAM_PACKAGES"], "rb") as f:
+            packages = f.read()
+        add("steam-packages.json", packages, 0o644)
+        if os.environ.get("WINDOWS_PACK"):
+            with open(os.environ["WINDOWS_PACK"], "rb") as f:
+                add("windows-pack.json", f.read(), 0o644)
+        add("steam-build.txt", json.loads(packages)["version"].encode(), 0o644)
+        with open(os.path.join(build, "pieces.dylib"), "rb") as f:
+            add("Frameworks/pieces.dylib", f.read(), 0o755)
+        for folder, _, names in sorted(os.walk(standalone)):
+            for name in sorted(names):
+                path = os.path.join(folder, name)
+                with open(path, "rb") as f:
+                    add(os.path.relpath(path, standalone).replace(os.sep, "/"), f.read(), 0o755 if name.endswith(".dylib") else 0o644)
+    else:
+        with open(os.path.join(app, "..", "unlock", "Info.plist"), "rb") as f:
+            helper = plistlib.load(f)
+        helper.update({k: info[k] for k in ("CFBundleShortVersionString", "CFBundleVersion")})
+        add("PlugIns/Unlock.appex/Info.plist", plistlib.dumps(helper, fmt=plistlib.FMT_BINARY), 0o644)
+        with open(os.path.join(build, "UnlockHelper"), "rb") as f:
+            add("PlugIns/Unlock.appex/Unlock", f.read(), 0o755)
     for name in sorted(os.listdir(steam)) if steam else []:
         with open(os.path.join(steam, name), "rb") as f:
             add("Frameworks/" + name if name.endswith(".dylib") else name, f.read(), 0o755 if name.endswith(".dylib") else 0o644)

@@ -20,8 +20,9 @@ _valve_enter:
     THREAD x28
     str x16, [x28, #4016]
     adr x30, _valve_back
-    adrp x28, _pieces_shift@PAGE
-    ldr x28, [x28, _pieces_shift@PAGEOFF]
+    adrp x28, _pieces_shift@GOTPAGE
+    ldr x28, [x28, _pieces_shift@GOTPAGEOFF]
+    ldr x28, [x28]
     add x28, x28, x17, lsl #2
     ldr x17, [x28]
     br x17

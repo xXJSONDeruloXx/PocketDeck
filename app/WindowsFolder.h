@@ -23,6 +23,10 @@ static inline bool prepared_windows(void) {
             !S_ISREG(st.st_mode) || st.st_size <= 0) return false;
     return true;
 }
+// The files of the app that needs no unlock. Their code is in the app, signed, so they belong to one version of it.
+static inline NSString *signed_windows(void) {
+    return [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"windows-signed"];
+}
 static inline NSString *classic_windows(void) {
     NSString *root = personal_windows();
     NSString *separate = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"windows-classic"];

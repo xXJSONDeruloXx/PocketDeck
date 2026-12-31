@@ -23,7 +23,7 @@ static NSString *documents, *steam_dir;
 NSString *valve_folder;  // Valve's packages as downloaded and unpacked
 extern bool valve_open(NSString *folder, NSString *links);
 extern void *valve_load(const char *name), *valve_symbol(const char *library, const char *name);
-extern bool valve_pieces(void);
+extern bool valve_pieces(NSString *folder, NSString *words);
 extern int (*valve_program(const char *name))(int, char **);
 extern NSString *own_folder(void);
 extern void *shell_view(const char *path, size_t *size, bool *known);
@@ -197,6 +197,8 @@ NSString *steam_play_tools(void) {
 
 // Development only: Documents/pieces-steam.txt starts Steam from pieces, in a home folder of its own
 static bool pieces_wanted(void);
+extern bool shell_standalone(void), shell_development(void);
+static bool in_pieces(void) { return shell_standalone() || pieces_wanted(); }
 // With the word SESSION=1 the test home gets a fresh copy of the account, and with GAME=<number> one of that game and its Windows folder: the way to try a
 // signed-in client without touching the real one and its saves. The copies take no room until they change.
 static void copy_session(NSString *from) {
@@ -224,7 +226,7 @@ static void copy_session(NSString *from) {
     }
 }
 static bool pieces_wanted(void) {
-    return [NSFileManager.defaultManager fileExistsAtPath:[NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"pieces-steam.txt"]];
+    return shell_development() && [NSFileManager.defaultManager fileExistsAtPath:[NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"pieces-steam.txt"]];
 }
 // Steam writes next to its own files, so its folder lives in the app data. ValveUpdate.m puts Valve's shared files there.
 static void lay_out(void) {
@@ -369,7 +371,7 @@ static bool addresses_enough(void) {
 static void run(void) {
     loading = mach_thread_self();
     if (game_test()) return;
-    if (!addresses_enough()) {
+    if (!in_pieces() && !addresses_enough()) {
         bool right = app_has_memory_right();
         tell("iOS refuses the 2 x 16 GB of addresses that Steam's browser needs; memory right %d", right);
         given_up = true;
@@ -388,7 +390,13 @@ static void run(void) {
     if (valve_test()) return;
     if (shell_signed()) valve_bundled();
     else if (!valve_open(valve_folder, [own_folder() stringByAppendingPathComponent:@"links"])) { not_loaded(@"Steam's files are missing."); return; }
-    if (pieces_wanted() && !valve_pieces()) { not_loaded(@"Steam's files did not load."); return; }
+    if (shell_standalone()) {  // the pages in WebKit, and games from pieces too
+        setenv("STEAM_WEB", "1", 1);
+        setenv("FEXPIECES", "1", 1);
+        setenv("MADEIRA_D3D9", "native", 0);
+    }
+    NSString *words = pieces_wanted() ? [NSString stringWithContentsOfFile:[documents stringByAppendingPathComponent:@"pieces-steam.txt"] encoding:NSUTF8StringEncoding error:nil] : nil;
+    if (in_pieces() && !valve_pieces(valve_folder, words)) { not_loaded(@"Steam's files did not load."); return; }
     const char *libs[] = {"crashhandler", "libtier0_s", "libvstdlib_s", "libaudio", "filesystem_stdio", "steamclient", "libvideo", "vgui2_s", "chromehtml", "steamui"};
     for (int i = 0; i < 10; i++) {
         char name[64]; snprintf(name, sizeof name, "%s.dylib", libs[i]);
@@ -419,7 +427,7 @@ static void run(void) {
     int argc = 0;
     for (NSString *s in args) if (argc < 63) argv[argc++] = strdup(s.UTF8String);
     say(@"Starting Steam");
-    if (!pieces_wanted()) find_offline((const void *)start);
+    if (!in_pieces()) find_offline((const void *)start);
     probe_log("starting steamui %p, offline state %s", start, offline.look_again ? "found" : "not found");
     int r = start(argc, argv, NULL);
     probe_log("steamui ended with %d", r);

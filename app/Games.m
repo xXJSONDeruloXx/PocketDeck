@@ -24,15 +24,16 @@ extern void *shell_view(const char *path, size_t *size, bool *known);
 extern NSString *valve_for_windows(void);
 
 static void *lib;
-extern bool shell_signed(void);
+extern bool shell_signed(void), shell_standalone(void);
 #import "WindowsFolder.h"
-static NSString *windows_folder(void) { return shell_signed() ? personal_windows() : classic_windows(); }
+static NSString *windows_folder(void) { return shell_standalone() ? signed_windows() : shell_signed() ? personal_windows() : classic_windows(); }
+#import "SignedFiles.h"
 // The 64-bit files run without the unlock only if their code came signed with them, see fexwasm/wine/signed.py.
-static bool signed_64bit(void) { return !shell_signed() || [NSFileManager.defaultManager fileExistsAtPath:[windows_folder() stringByAppendingPathComponent:@"arm64ec-windows/code.dylib"]]; }
+static bool signed_64bit(void) { return !shell_signed() || shell_standalone() || [NSFileManager.defaultManager fileExistsAtPath:[windows_folder() stringByAppendingPathComponent:@"arm64ec-windows/code.dylib"]]; }
 static bool load(void) {
     if (lib) return true;
-    if (shell_signed() && !prepared_windows()) return false;
-    NSString *path = [windows_folder() stringByAppendingPathComponent:@"libwindows.dylib"];
+    if (shell_signed() && !shell_standalone() && !prepared_windows()) return false;
+    NSString *path = [shell_standalone() ? NSBundle.mainBundle.privateFrameworksPath : windows_folder() stringByAppendingPathComponent:@"libwindows.dylib"];
     CFTimeInterval began = CFAbsoluteTimeGetCurrent();
     if (!shell_signed()) shell_view(path.fileSystemRepresentation, NULL, NULL);
     lib = dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_LOCAL);
@@ -60,22 +61,27 @@ static NSString *put_together(NSString *proton) {
     // Wine's HTML engine, which installers and launchers use. Without it Wine tries to download it, and the program waits for that.
     [fm createSymbolicLinkAtPath:[to stringByAppendingPathComponent:@"gecko"] withDestinationPath:[files stringByAppendingPathComponent:@"share/wine/gecko"] error:nil];
     int valve = 0, ours = 0;
+    NSString *marked = shell_standalone() ? signed_files([files stringByAppendingPathComponent:@"lib/wine"]) : nil;
     for (NSString *n in [fm contentsOfDirectoryAtPath:own error:nil]) {
+        if (marked && [n isEqual:@"prepared"]) continue;
         NSString *from = [own stringByAppendingPathComponent:n], *here = [to stringByAppendingPathComponent:n];
         if (![n hasSuffix:@"-windows"]) { [fm createSymbolicLinkAtPath:here withDestinationPath:from error:nil]; continue; }
         if ([n hasPrefix:@"arm64ec"] && !signed_64bit()) continue;  // the helper programs are here for ARM64 too
+        if (marked && ![n hasPrefix:@"i386"]) from = [marked stringByAppendingPathComponent:[@"own" stringByAppendingPathComponent:n]];
         [fm createDirectoryAtPath:here withIntermediateDirectories:YES attributes:nil error:nil];
         NSSet *mine = [NSSet setWithArray:[fm contentsOfDirectoryAtPath:from error:nil]];
         NSString *direct3d12 = [files stringByAppendingPathComponent:[n hasPrefix:@"i386"] ? @"lib/wine/vkd3d-proton/i386-windows" : @"lib/wine/vkd3d-proton/aarch64-windows"];
-        if (shell_signed() && ![n hasPrefix:@"i386"]) direct3d12 = [own stringByAppendingPathComponent:@"prepared/lib/wine/vkd3d-proton/aarch64-windows"];
+        if (shell_signed() && ![n hasPrefix:@"i386"]) direct3d12 = [marked ? [marked stringByAppendingPathComponent:@"own"] : own stringByAppendingPathComponent:@"prepared/lib/wine/vkd3d-proton/aarch64-windows"];
         for (NSString *f in has_direct3d12() ? [fm contentsOfDirectoryAtPath:direct3d12 error:nil] : nil) if ([f.pathExtension isEqual:@"dll"]) valve += !symlink([direct3d12 stringByAppendingPathComponent:f].fileSystemRepresentation, [here stringByAppendingPathComponent:f].fileSystemRepresentation);
         for (NSString *f in mine) ours += !symlink([from stringByAppendingPathComponent:f].fileSystemRepresentation, [here stringByAppendingPathComponent:f].fileSystemRepresentation);
         // Each file of Valve's holds the code for ARM programs and that for x64 ones. Those for 32-bit programs are apart.
         NSString *valves = [files stringByAppendingPathComponent:[n hasPrefix:@"i386"] ? @"lib/wine/i386-windows" : @"lib/wine/aarch64-windows"];
         if (shell_signed() && ![n hasPrefix:@"i386"]) valves = [own stringByAppendingPathComponent:@"prepared/lib/wine/aarch64-windows"];  // the same with their code signed
+        if (marked) valves = [marked stringByAppendingPathComponent:[n hasPrefix:@"i386"] ? @"proton/i386-windows" : @"proton/aarch64-windows"];
         for (NSString *f in [fm contentsOfDirectoryAtPath:valves error:nil])
             if (![mine containsObject:f] && ![without containsObject:f]) valve += !symlink([valves stringByAppendingPathComponent:f].fileSystemRepresentation, [here stringByAppendingPathComponent:f].fileSystemRepresentation);
     }
+    if (marked) link_signed_code(to);
     probe_log("windows: %d files of Proton's and %d of ours", valve, ours);
     return to;
 }
@@ -96,7 +102,8 @@ static void link_proton(NSString *proton, NSString *prefix) {
     NSString *files = [proton.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"files"], *to = [prefix stringByAppendingPathComponent:@"drive_c/windows"];
     for (NSString *from in @[@"share/fonts", @"share/wine/fonts"])
         link_files([files stringByAppendingPathComponent:from], [to stringByAppendingPathComponent:@"Fonts"], @[@"ttf", @"ttc", @"otf", @"fon"]);
-    link_files([files stringByAppendingPathComponent:@"lib/wine/icu/aarch64-windows"], [to stringByAppendingPathComponent:@"system32"], @[@"dll"]);
+    NSString *marked = shell_standalone() ? signed_files([files stringByAppendingPathComponent:@"lib/wine"]) : nil;
+    link_files(marked ? [marked stringByAppendingPathComponent:@"proton/icu/aarch64-windows"] : [files stringByAppendingPathComponent:@"lib/wine/icu/aarch64-windows"], [to stringByAppendingPathComponent:@"system32"], @[@"dll"]);
     link_files([files stringByAppendingPathComponent:@"lib/wine/icu/i386-windows"], [to stringByAppendingPathComponent:@"syswow64"], @[@"dll"]);
     // The side-by-side folder holds copies, whose code is not signed. system32 is still empty before a game's first start.
     NSString *sides = [to stringByAppendingPathComponent:@"winsxs"], *system = [windows stringByAppendingPathComponent:signed_64bit() ? @"arm64ec-windows" : @"aarch64-windows"];
@@ -368,7 +375,7 @@ static void set_numbers(uint32_t app, uint32_t process) {
 }
 // What a game needs is loaded when Steam starts, while a debugger is there to approve code (App.m).
 void game_prepare(void) {
-    if (shell_signed() && !prepared_windows()) return;
+    if (shell_signed() && !shell_standalone() && !prepared_windows()) return;
     // Steam has the install scripts of Windows games run by a program of its own from this folder, and writes what it is to do beside it.
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *legacy = valve_for_windows(), *to = [@(getenv("STEAM_BASE_FOLDER")) stringByAppendingPathComponent:@"legacycompat"];
