@@ -1,5 +1,6 @@
 // Steam: Valve's client for the Mac, with its own Chromium, in this app. The shell calls app_start when code can be loaded (shell.m).
 #include <sys/resource.h>
+#include "Name.h"
 #import <UIKit/UIKit.h>
 #include <sys/clonefile.h>
 #include <sys/stat.h>
@@ -358,13 +359,20 @@ extern void leaks_start(void), sample_threads(void);
 extern bool game_test(void), valve_test(void);
 extern void game_prepare(void);
 extern void controls_start(UIWindow *over);
-extern void valve_load_rest(void), shell_leave_debugger(void);
-extern bool cef_host_load(void), shell_unlocked(void);
+extern void valve_load_rest(void);
+extern bool cef_host_load(void);
+#ifndef PUBLIC_ONLY
+extern void shell_leave_debugger(void);
+extern bool shell_unlocked(void);
+#endif
 extern bool shell_signed(void), valve_stage(NSString *, NSString *);
 extern void valve_bundled(void);
 static void not_loaded(NSString *what) {
     given_up = true;
-    say([(shell_signed() || shell_unlocked()) ? what : @"The app did not stay unlocked while Steam was loading." stringByAppendingString:@"\nClose the app and open it again."]);
+#ifndef PUBLIC_ONLY
+    if (!shell_signed() && !shell_unlocked()) what = @"The app did not stay unlocked while Steam was loading.";
+#endif
+    say([what stringByAppendingString:@"\nClose the app and open it again."]);
 }
 extern void cef_host_show(UIView *in, NSString *steam), cef_host_fit(void), cef_host_start(void);
 extern bool app_has_memory_right(void);
@@ -389,7 +397,7 @@ static void run(void) {
         tell("iOS refuses the 2 x 16 GB of addresses that Steam's browser needs; memory right %d", right);
         given_up = true;
         say(right ? @"iOS gives apps on this device too few addresses for Steam."
-                  : @"iOS gives this install too few addresses for Steam.\nInstall DroidDeck again with Apple's \u201cIncreased Memory Limit\u201d right, which iloader gives it. That may help.");
+                  : @"iOS gives this install too few addresses for Steam.\nInstall " APP_NAME " again with Apple's \u201cIncreased Memory Limit\u201d right, which iloader gives it. That may help.");
         return;
     }
     // SteamOS's own first setup is about plugging in a keyboard and updating the system.
@@ -428,7 +436,9 @@ static void run(void) {
     if (!cef_host_load()) { not_loaded(@"Steam's web browser did not load."); return; }
     tell("Steam's browser is loaded");
     valve_load_rest();
+#ifndef PUBLIC_ONLY
     if (!shell_signed() && ![NSFileManager.defaultManager fileExistsAtPath:[documents stringByAppendingPathComponent:@"debugger.txt"]]) shell_leave_debugger();
+#endif
     int (*start)(int, const char **, void *) = valve_symbol("steamui.dylib", "SteamDllMainEx");
     NSMutableArray *args = [@[@"steam_osx", @"-noverifyfiles", @"-nobootstrapupdate", @"-skipinitialbootstrap", @"-gamepadui", @"-nocrashdialog"] mutableCopy];
     NSString *extra = shell_development() ? [NSString stringWithContentsOfFile:[documents stringByAppendingPathComponent:@"args.txt"] encoding:NSUTF8StringEncoding error:nil] : nil;

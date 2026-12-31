@@ -1,6 +1,7 @@
 // What takes up the iPhone's space here and can go: games, temporary files, copies of Steam that are no longer used. Only for before Steam starts, which
 // then finds such a game not installed. Saves stay: Steam would take a save that is gone for one the player deleted, and delete it in its cloud too.
 #import <Foundation/Foundation.h>
+#include "Name.h"
 #include <fts.h>
 #include <sys/attr.h>
 #include <sys/stat.h>
@@ -203,7 +204,7 @@ NSArray<NSDictionary *> *storage_list(void) {
     long long saves = size(@[steam(@"steamapps/compatdata"), steam(@"userdata")], seen);
     needed += size(@[folder(NSApplicationSupportDirectory, @""), folder(NSDocumentDirectory, @"")], seen);  // what has not been counted yet
     [all addObject:item(KEPT, @"Saves and settings of games", nil, nil, saves, nil)];
-    [all addObject:item(KEPT, @"Steam and DroidDeck", nil, nil, needed, nil)];
+    [all addObject:item(KEPT, @"Steam and " APP_NAME, nil, nil, needed, nil)];
     [all filterUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSDictionary *i, NSDictionary *b) { return [i[@"size"] longLongValue] >= 1000000 || [i[@"group"] intValue] == GAMES; }]];
     [all sortUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"size" ascending:NO]]];
     return all;

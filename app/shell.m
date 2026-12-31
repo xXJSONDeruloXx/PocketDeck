@@ -2,6 +2,7 @@
 // the requests below is attached (StikDebug with unlock.js, or jit_host.py on a PC), and starts the rest of the app: app.dylib, from the app itself
 // or, for development, from Documents/dev, so a change there needs no signing (dev.sh).
 #import <UIKit/UIKit.h>
+#include "Name.h"
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -62,12 +63,12 @@ static void unanswered(int sig, siginfo_t *info, void *context) {
     if (!shell_refused(context)) signal(sig, SIG_DFL);
 }
 #endif
+#ifndef PUBLIC_ONLY
 static bool has_debugger(void) {
     struct kinfo_proc p = {0};
     size_t n = sizeof p;
     return !sysctl((int[]){CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()}, 4, &p, &n, NULL, 0) && p.kp_proc.p_flag & P_TRACED;
 }
-#ifndef PUBLIC_ONLY
 // Maps n bytes to run code from. writable is a second view of the same memory, the only one that can be written to; vm_deallocate it when done.
 EX void *shell_code_up_to(void *at, size_t n, size_t *most, bool fixed, void **writable) {
     if (!has_debugger()) { note("%zu bytes of code after the debugger left", n); return NULL; }
@@ -266,9 +267,11 @@ void shell_notes(void) {
     csops(getpid(), 0, &flags, sizeof flags);
 #endif
     NSDictionary *app = NSBundle.mainBundle.infoDictionary;
-    note("DroidDeck %s on %s, code flags %x", [app[@"CFBundleShortVersionString"] UTF8String], shell_device().UTF8String, flags);
+    note(APP_NAME " %s on %s, code flags %x", [app[@"CFBundleShortVersionString"] UTF8String], shell_device().UTF8String, flags);
 }
+#ifndef PUBLIC_ONLY
 EX bool shell_unlocked(void) { return has_debugger(); }
+#endif
 static bool signed_mode;
 EX bool shell_signed(void) { return signed_mode; }
 // The app that needs no unlock (STANDALONE=1 build.sh): all code comes signed in it, and Valve's files are only data for it.
@@ -279,7 +282,9 @@ EX NSString *shell_folder(NSString *name) {
     return shell_development() && [NSProcessInfo.processInfo.arguments containsObject:@"--fresh"] ? [name stringByAppendingString:@"-fresh"] : name;
 }
 NSString *shell_signed_start(UIWindow *window, NSString *valve, bool prepare) {
+#ifndef PUBLIC_ONLY
     if (has_debugger()) return @"Close the debugger and start DroidDeck again.";
+#endif
     signed_mode = true;
     run_folder = NSBundle.mainBundle.bundlePath;
     NSString *path = own_library(@"app");
@@ -288,7 +293,7 @@ NSString *shell_signed_start(UIWindow *window, NSString *valve, bool prepare) {
     if (!prepare && shell_development() && [NSFileManager.defaultManager fileExistsAtPath:dev]) path = dev;
     void *app = dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL);
     if (!app) return @(dlerror());
-    note("signed mode, debugger absent, %s", prepare ? "preparing libraries" : "launching Steam");
+    note("signed mode, %s", prepare ? "preparing libraries" : "launching Steam");
     if (prepare) {
         void (*stage)(UIWindow *, NSString *) = dlsym(app, "app_stage");
         if (!stage) return @"This build cannot prepare Steam.";

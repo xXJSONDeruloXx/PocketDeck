@@ -7,7 +7,10 @@ import json
 import os
 import plistlib
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import zipfile
 
 app, build = os.path.dirname(os.path.abspath(__file__)), os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build")
@@ -16,6 +19,10 @@ with open(os.path.join(app, "Info.plist"), "rb") as f:
     info = plistlib.load(f)
 info["CFBundleShortVersionString"] = version
 info["CFBundleVersion"] = os.environ.get("BUILD_NUMBER", "1")
+title = os.environ.get("APP_NAME") or info["CFBundleName"]
+program = re.sub(r"[^A-Za-z0-9]", "", title)
+info.update({"CFBundleName": title, "CFBundleDisplayName": title, "CFBundleExecutable": program,
+             "CFBundleIdentifier": os.environ.get("BUNDLE_ID") or info["CFBundleIdentifier"]})
 standalone = os.environ.get("STANDALONE")
 if standalone:
     if not os.environ.get("WINDOWS_PACK"):
@@ -38,14 +45,31 @@ if standalone:
     info["DDStandalone"] = True
     if os.environ.get("DEVELOPMENT"):
         info["DDDevelopment"] = True
-    for key in ("LSApplicationQueriesSchemes", "NSBonjourServices"):  # only for unlocking
+    for key in ("LSApplicationQueriesSchemes", "NSBonjourServices", "CFBundleURLTypes"):  # only for unlocking
         info.pop(key, None)
     info["NSLocalNetworkUsageDescription"] = "Steam looks for other Steam devices on this network."
+    if shutil.which("xcrun"):  # with Xcode: the icon as the App Store wants it, and what the app was built with
+        def said(*command):
+            return subprocess.run(command, check=True, capture_output=True, text=True).stdout.strip()
+        assets = tempfile.mkdtemp(dir=build)
+        said("xcrun", "actool", os.path.join(app, "Assets.xcassets"), "--compile", assets, "--platform", "iphoneos", "--app-icon", "AppIcon",
+             "--minimum-deployment-target", info["MinimumOSVersion"], "--target-device", "iphone", "--target-device", "ipad",
+             "--output-partial-info-plist", os.path.join(assets, "icon.plist"))
+        with open(os.path.join(assets, "icon.plist"), "rb") as f:
+            info.update(plistlib.load(f))
+        sdk, sdk_build = (said("xcrun", "--sdk", "iphoneos", "--show-sdk-" + n) for n in ("version", "build-version"))
+        xcode = said("xcodebuild", "-version").split()  # Xcode 27.3 Build version 27C47
+        major, minor, patch = (xcode[1].split(".") + ["0", "0"])[:3]
+        info.update({"DTPlatformName": "iphoneos", "DTPlatformVersion": sdk, "DTPlatformBuild": sdk_build, "DTSDKName": "iphoneos" + sdk, "DTSDKBuild": sdk_build,
+                     "DTXcode": major.zfill(2) + minor + patch, "DTXcodeBuild": xcode[-1], "DTCompiler": "com.apple.compilers.llvm.clang.1_0",
+                     "BuildMachineOSBuild": said("sw_vers", "-buildVersion")})
 files = [os.path.join(build, n) for n in (("DroidDeck",) if standalone else ("DroidDeck", "app.dylib", "libMacShim.dylib"))]
 files += [os.path.join(app, n) for n in sorted(os.listdir(app)) if n.endswith(".png") or n in ("angle.metal", "unlock.js", "windows-pack.json", "DroidDeck Mobile Data.shortcut")]
 files += [os.path.join(app, "..", n) for n in ("LICENSE", "NOTICE.md")]
 if standalone:
     files = [f for f in files if os.path.basename(f) not in ("unlock.js", "windows-pack.json", "DroidDeck Mobile Data.shortcut", "angle.metal")]
+    if "DTXcode" in info:
+        files = [f for f in files if not os.path.basename(f).startswith("AppIcon")] + [os.path.join(assets, n) for n in sorted(os.listdir(assets)) if n != "icon.plist"]
 steam = os.environ.get("LOCAL_SIGNED_STEAM")
 if steam and standalone:
     raise SystemExit("The app that needs no unlock has no files of Valve's")
@@ -61,7 +85,7 @@ if steam:  # the app and these libraries have to agree on the names of what the 
         raise SystemExit("Steam's libraries were prepared by an older app, prepare them again: " + " ".join(old))
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=int(os.environ.get("LEVEL", "9"))) as z:
     def add(name, data, mode):
-        entry = zipfile.ZipInfo("Payload/DroidDeck.app/" + name, (2026, 1, 1, 0, 0, 0))
+        entry = zipfile.ZipInfo("Payload/%s.app/%s" % (program, name), (2026, 1, 1, 0, 0, 0))
         entry.create_system, entry.external_attr, entry.compress_type = 3, (0o100000 | mode) << 16, zipfile.ZIP_DEFLATED
         z.writestr(entry, data)
     add("Info.plist", plistlib.dumps(info, fmt=plistlib.FMT_BINARY), 0o644)
@@ -105,5 +129,6 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=int(os.enviro
             add("Frameworks/" + name if name.endswith(".dylib") else name, f.read(), 0o755 if name.endswith(".dylib") else 0o644)
     for path in files:
         with open(path, "rb") as f:
-            add(os.path.basename(path), f.read(), 0o755 if path.endswith("DroidDeck") else 0o644)
+            main = path == files[0]
+            add(program if main else os.path.basename(path), f.read(), 0o755 if main else 0o644)
 print("%s: %.1f MB" % (out, os.path.getsize(out) / 1e6))

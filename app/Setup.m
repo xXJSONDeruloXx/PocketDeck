@@ -4,17 +4,22 @@
 // With PUBLIC_ONLY (build.sh) this is the app that needs no unlock, and none of that is in it.
 #ifdef PUBLIC_ONLY
 #import <UIKit/UIKit.h>
+#include "Name.h"
 #else
 #import "Unlock.h"
 #endif
 
 typedef void (^Tell)(double part);
 extern NSString *shell_folder(NSString *name);  // shell.m
-extern bool shell_unlocked(void), valve_here(void), valve_download(Tell), windows_here(void), windows_download(Tell);
+extern bool valve_here(void), valve_download(Tell), windows_here(void), windows_download(Tell);
 extern bool valve_pinned_here(void), valve_download_pinned(Tell);
 extern void valve_forget(void);
 extern NSString *valve_use(NSString *steam), *shell_start(UIWindow *, NSString *valve);
-extern void shell_notes(void), shell_note(const char *fmt, ...), shell_leave_debugger(void);
+extern void shell_notes(void), shell_note(const char *fmt, ...);
+#ifndef PUBLIC_ONLY
+extern bool shell_unlocked(void);
+extern void shell_leave_debugger(void);
+#endif
 extern const char *shell_last_note(void);
 extern NSArray<NSString *> *own_games(void);  // OwnGames.m
 extern void own_game_add(UIViewController *on, void (^said)(NSString *what, bool busy)), own_game_remove(NSString *name);
@@ -118,9 +123,11 @@ static UIStackView *row(UIView *before, NSString *title, NSString *detail, UIVie
     [s.heightAnchor constraintGreaterThanOrEqualToConstant:52].active = YES;
     return s;
 }
+#ifndef PUBLIC_ONLY
 static UIView *step(int number, NSString *title, NSString *detail, bool done) {
     return row(symbol(done ? @"checkmark.circle.fill" : [NSString stringWithFormat:@"%d.circle.fill", number], 22, done ? GOOD : BLUE), title, detail, nil);
 }
+#endif
 static UISwitch *toggle(NSString *key) {
     UISwitch *s = [UISwitch new];
     s.on = [SAVED boolForKey:key]; s.onTintColor = BLUE;
@@ -171,7 +178,9 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
 @property(nonatomic) NSString *problem, *drawn, *copied;
 @property(nonatomic) NSTimer *watch;
 @property(nonatomic) NSUInteger checkGeneration, measureGeneration;
+#ifndef PUBLIC_ONLY
 @property(nonatomic) int vpn;  // 1 on, 0 off, -1 not known yet
+#endif
 @property(nonatomic) bool busy, copying, started, starting, asking, broken, looking;
 @property(nonatomic) bool waiting, offline, connecting;  // for the way to be free; the shortcut switches mobile data off; Clash Mi is turning on the VPN
 @property(nonatomic) bool adding, left;  // the shortcut is being added; the app was left for that
@@ -220,7 +229,9 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
 
 - (instancetype)init {
     if ((self = [super init])) {
+#ifndef PUBLIC_ONLY
         self.vpn = -1;
+#endif
 #ifndef PUBLIC_ONLY
         unlock_mobile_data();  // begins to watch the network
 #endif
@@ -326,7 +337,9 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
 - (void)again {
     if (self.signedStart) return;
     ++self.checkGeneration;
+#ifndef PUBLIC_ONLY
     if (self.vpn == 1) self.vpn = -1;
+#endif
     self.space = storage_free();
 #ifndef PUBLIC_ONLY
     [self added];
@@ -440,7 +453,7 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
     bool update = shell_standalone() ? valve_pinned_here() && !windows_here() : valve_here();
     if (self.downloadingSigned && !shell_standalone()) [self head:0 picture:@"arrow.down.to.line" title:@"Get Steam" why:@"Downloading the Steam files that match this app from Valve."];
     else [self head:0 picture:@"arrow.down.to.line" title:update ? @"One moment" : @"Get Steam"
-           why:update ? @"This version of DroidDeck brings a new part for Windows games." : @"Your Steam library, on your iPhone. Everything runs here: nothing is streamed."];
+           why:update ? @"This version of " APP_NAME " brings a new part for Windows games." : @"Your Steam library, on your iPhone. Everything runs here: nothing is streamed."];
     if (self.busy) {
         self.bar = [UIProgressView new]; self.bar.progressTintColor = BLUE; self.bar.trackTintColor = [UIColor colorWithWhite:1 alpha:.12];
         self.amount = text(@"Starting the download", 14, UIFontWeightRegular, SOFT);
@@ -523,7 +536,7 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
     bool own = [self own], off = own && self.vpn == 0, shortcut = [SAVED boolForKey:@"shortcut"], mobile = unlock_mobile_data();
 #endif
     NSString *version = NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"];
-    [self add:stack(UILayoutConstraintAxisHorizontal, 14, @[logo(52), stack(UILayoutConstraintAxisVertical, 1, @[text(@"DroidDeck", 26, UIFontWeightBold, UIColor.whiteColor),
+    [self add:stack(UILayoutConstraintAxisHorizontal, 14, @[logo(52), stack(UILayoutConstraintAxisVertical, 1, @[text(@APP_NAME, 26, UIFontWeightBold, UIColor.whiteColor),
         text([@"Version " stringByAppendingString:version], 13, UIFontWeightRegular, SOFT)])]) space:20];
 
 #ifndef PUBLIC_ONLY
@@ -661,10 +674,13 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
     ++self.checkGeneration;
 #ifndef PUBLIC_ONLY
     unlock_forget();
+    for (NSString *key in @[@"setUp", @"vpnProfile", @"unlockItself", @"signedSteam", @"shortcut"]) [SAVED removeObjectForKey:key];
 #endif
-    for (NSString *key in @[@"setUp", @"vpnProfile", @"unlockItself", @"startAtOnce", @"signedSteam", @"fillScreen", @"shortcut"]) [SAVED removeObjectForKey:key];
+    for (NSString *key in @[@"startAtOnce", @"fillScreen"]) [SAVED removeObjectForKey:key];
     if (steam) valve_forget();
+#ifndef PUBLIC_ONLY
     self.vpn = -1;
+#endif
     self.waiting = self.connecting = false;
     self.problem = nil;
     [self refresh];
@@ -869,9 +885,13 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
     self.signedStart = false;
     self.prepare = false;
     self.started = false;
+#ifdef PUBLIC_ONLY
+    self.broken = false;
+#else
     self.broken = shell_unlocked();
+#endif
     self.space = storage_free();
-    [self stop:[NSString stringWithFormat:@"%@%@\n\nDroidDeck %@ on %@\n%@", problem, self.broken ? @" Close the app and open it again." : @"",
+    [self stop:[NSString stringWithFormat:@"%@%@\n\n" APP_NAME " %@ on %@\n%@", problem, self.broken ? @" Close the app and open it again." : @"",
                 NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"], shell_device(), detail]];
     if (!self.broken) [self wait];
 }

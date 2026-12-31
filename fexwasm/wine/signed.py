@@ -257,17 +257,20 @@ def library(parts):
     def segment(name, at, size, file_at, file_size, prot, sections=b"", n=0):
         return command(0x19, struct.pack("<16sQQQQiiII", name, at, size, file_at, file_size, prot, prot, n, 0) + sections)
     size = len(parts)
-    name = b"@rpath/code.dylib\0"
-    name += bytes(-len(name) % 8)
+    def library_name(kind, name):
+        name += bytes(8 - len(name) % 8)
+        return command(kind, struct.pack("<IIII", 24, 2, 0x10000, 0x10000) + name)
     section = struct.pack("<16s16sQQIIIIIIII", b"__text", b"__TEXT", PAGE, size - PAGE, PAGE, 14, 0, 0, 0x80000400, 0, 0, 0)
     commands = [
         segment(b"__TEXT", 0, size, 0, size, 5, section, 1),
         segment(b"__LINKEDIT", size, PAGE, size, 8, 1),
-        command(0xD, struct.pack("<IIII", 24, 2, 0x10000, 0x10000) + name),
+        library_name(0xD, b"@rpath/code.dylib"),
+        library_name(0xC, b"/usr/lib/libSystem.B.dylib"),  # dyld takes none without it
         command(0x2, struct.pack("<IIII", size, 0, size, 8)),
         command(0xB, struct.pack("<18I", *[0] * 18)),
         command(0x1B, hashlib.sha256(parts).digest()[:16]),
         command(0x32, struct.pack("<IIII", 2, 0x110000, 0x1A0000, 0)),
+        command(0x2C, struct.pack("<IIII", PAGE, size - PAGE, 0, 0)),  # what the App Store encrypts
     ]
     header = struct.pack("<8I", 0xFEEDFACF, 0x100000C, 0, 6, len(commands), sum(map(len, commands)), 0x100085, 0) + b"".join(commands)
     parts[: len(header)] = header

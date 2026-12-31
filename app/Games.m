@@ -1,6 +1,7 @@
 // Starts Windows programs: loads Wine (wine/Windows.m, libwindows.dylib) when the first one is asked for.
 // Documents/windows holds libwindows.dylib and the folders it needs (dev.sh windows).
 #import <sys/stat.h>
+#include "Name.h"
 #import <UIKit/UIKit.h>
 #include <CommonCrypto/CommonDigest.h>
 #include <dlfcn.h>
@@ -267,8 +268,10 @@ static bool test_space(void) {
     return false;
 }
 static void finish_test_setup(NSString *documents) {
+#ifndef PUBLIC_ONLY
     extern void shell_leave_debugger(void);
     if (![NSFileManager.defaultManager fileExistsAtPath:[documents stringByAppendingPathComponent:@"debugger.txt"]]) shell_leave_debugger();
+#endif
 }
 // The engine also reports asynchronous startup errors through this callback.
 static void test_ended(int code) {
@@ -388,8 +391,10 @@ void game_prepare(void) {
         clonefile([legacy stringByAppendingPathComponent:f].fileSystemRepresentation, at, CLONE_NOFOLLOW);
     }
     prepare_windows();
+#ifndef PUBLIC_ONLY
     const char *code = getenv("WINE_IOS_JIT_SIZE");  // set by Windows once it has its memory for code
     note_to_share("Windows games: %zu MB for their code", code ? (size_t)strtoul(code, NULL, 16) >> 20 : 0);
+#endif
     load_steam();
 }
 static void *slot(void *object, int n) { return (*(void ***)object)[n]; }
@@ -496,11 +501,13 @@ static bool run(char *const argv[], char *const env[], const char *folder, void 
     NSString *prefix = [data ? @(data) : [NSString stringWithFormat:@"%@/steamapps/compatdata/%s", library, id] stringByAppendingPathComponent:@"pfx"];
     NSString *steam = [prefix stringByAppendingPathComponent:@"drive_c/Program Files (x86)/Steam"], *apps = [steam stringByAppendingPathComponent:@"steamapps"];
     if (!make_prefix(@(argv[0]), prefix, library)) return false;
+#ifndef PUBLIC_ONLY
     // The program for install scripts does not run without the unlock. Steam asks for it again at the next start.
     if (!signed_64bit() && !evaluator && !link && !is_32bit(program)) {
-        tell(@"This game needs the unlock", @"Steam runs without JIT now, and 64-bit Windows games can't run that way yet. Close DroidDeck, open it again and start Steam with JIT.", nil, nil);
+        tell(@"This game needs the unlock", @"Steam runs without JIT now, and 64-bit Windows games can't run that way yet. Close " APP_NAME ", open it again and start Steam with JIT.", nil, nil);
         return false;
     }
+#endif
     if (evaluator && (shell_signed() || ran_before([NSString stringWithFormat:@"%@/legacycompat/evaluatorscript_%s.vdf", library, id], prefix))) {
         probe_log("game: its install script %s", shell_signed() ? "is left out" : "has run already");
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ over(0); });
@@ -566,7 +573,7 @@ static void tell(NSString *title, NSString *message, NSString *button, void (^ac
 }
 // Rare: the last game left something behind that only a new start of the app clears.
 static void ask_to_close(void) {
-    tell(@"The game can't start", @"The last game didn't close completely. Close DroidDeck and open it again, then you can play.", @"Close DroidDeck", ^{ _exit(0); });
+    tell(@"The game can't start", @"The last game didn't close completely. Close " APP_NAME " and open it again, then you can play.", @"Close " APP_NAME, ^{ _exit(0); });
 }
 // The logs of the last game, without the number and the login name of the Steam account. Steam gives a game the name in its settings, which Wine's log lists.
 static void share_logs(void) {
@@ -578,7 +585,7 @@ static void share_logs(void) {
         NSString *s = d ? [[NSString alloc] initWithData:d encoding:NSISOLatin1StringEncoding] : nil;
         s = [s stringByReplacingOccurrencesOfString:@"7656[0-9]{13}|(?<=userdata/)[0-9]+" withString:@"(account)" options:NSRegularExpressionSearch range:NSMakeRange(0, s.length)];
         if (name.length) s = [s stringByReplacingOccurrencesOfString:name withString:@"(name)" options:NSCaseInsensitiveSearch range:NSMakeRange(0, s.length)];
-        NSURL *to = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[@"DroidDeck-" stringByAppendingString:n]]];
+        NSURL *to = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[@APP_NAME "-" stringByAppendingString:n]]];
         if ([[s dataUsingEncoding:NSISOLatin1StringEncoding] writeToURL:to atomically:YES]) [files addObject:to];
     }
     UIActivityViewController *a = [[UIActivityViewController alloc] initWithActivityItems:files applicationActivities:nil];
@@ -613,7 +620,7 @@ static bool has_room(void) {
               os_proc_available_memory() >> 20, i.max_address, right);
     if (enough_addresses(i.max_address)) return true;
     if (right) tell(@"Games can't run on this device", @"iOS gives apps fewer addresses here than Windows games need. Steam works, games don't.", nil, nil);
-    else tell(@"Games can't run in this install", @"DroidDeck was installed without Apple's \u201cIncreased Memory Limit\u201d right. Steam works without it, games don't.\n\n"
+    else tell(@"Games can't run in this install", @APP_NAME " was installed without Apple's \u201cIncreased Memory Limit\u201d right. Steam works without it, games don't.\n\n"
               "Install the app again with a tool that gives it this right, such as iloader.", nil, nil);
     return false;
 }
@@ -629,7 +636,7 @@ static bool drew(void) {
 static void ended_early(int code) {
     if (evaluator || asked_to_stop || drew()) return;
     note_to_share("the game ended with %d before it drew anything", code);
-    tell(@"The game ended before it showed anything", @"It may not work in DroidDeck yet. The log can show why: share it and add it to an issue on GitLab.", @"Share the log", ^{ share_logs(); });
+    tell(@"The game ended before it showed anything", @"It may not work in " APP_NAME " yet. The log can show why: share it and add it to an issue on GitLab.", @"Share the log", ^{ share_logs(); });
 }
 
 // How many pictures games have drawn so far, for the log

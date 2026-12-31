@@ -380,7 +380,7 @@ EX int Zladdr(const void *at, Dl_info *i) {
     static __thread char path[PATH_MAX];
     int r = dladdr(at, i);
     const char *f = r ? i->dli_fname : NULL;  // Steam finds its folder through its libraries, which are kept as packaged
-    if (f && ((strstr(f, "/Documents/valve/") && strstr(f, "/bins_")) || strstr(f, "/run/clones/") || (strstr(f, "/DroidDeck.app/Frameworks/") && strstr(f, ".dylib")))) {
+    if (f && ((strstr(f, "/Documents/valve/") && strstr(f, "/bins_")) || strstr(f, "/run/clones/") || (strstr(f, ".app/Frameworks/") && strstr(f, ".dylib")))) {
         snprintf(path, sizeof path, "%s/%s", getenv("STEAM_BASE_FOLDER"), strrchr(f, '/') + 1);
         i->dli_fname = path;
     }

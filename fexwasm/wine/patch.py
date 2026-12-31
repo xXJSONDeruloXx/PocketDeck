@@ -102,10 +102,11 @@ extern void *ios_jit_rw_base_global;
 static int fexwasm_plain(void) { return ios_jit_rx_base_global && ios_jit_rx_base_global == ios_jit_rw_base_global; }
 int fexwasm_in_place_only(void) { return fexwasm_plain(); }
 
-/* The libraries with the code of the prepared files, see signed.py. The mark tells which one a file belongs to. */
-static int fexwasm_code( unsigned int mark )
+/* The libraries with the code of the prepared files, see signed.py. The mark tells which one a file belongs to. The system loads them, as the App Store
+   encrypts what is in the files. */
+static const char *fexwasm_code( unsigned int mark )
 {
-    static struct { int fd; unsigned int mark; } libs[4];
+    static struct { const char *code; unsigned int mark; } libs[4];
     static int count = -1;
     int i;
 
@@ -116,33 +117,31 @@ static int fexwasm_code( unsigned int mark )
 
         for (count = 0; path && *path && count < 4; path += strcspn( path, ":" ), path += *path == ':')
         {
-            struct { unsigned int head[8]; unsigned char commands[0x3fe0]; } h;
-            fsignatures_t sign = {0};
-            unsigned int i, at = 0;
-            int fd;
+            char file[1024], loaded[1024];
+            unsigned int n;
 
             snprintf( name, sizeof name, "%.*s", (int)strcspn( path, ":" ), path );
-            if ((fd = open( name, O_RDONLY )) < 0) continue;
-            if (pread( fd, &h, sizeof h, 0 ) != sizeof h) { close( fd ); continue; }
-            for (i = 0; i < h.head[4] && at < sizeof h.commands - 16; i++, at += *(unsigned int *)(h.commands + at + 4))
-                if (*(unsigned int *)(h.commands + at) == 0x1d)
-                {
-                    sign.fs_blob_start = (void *)(size_t)*(unsigned int *)(h.commands + at + 8);
-                    sign.fs_blob_size = *(unsigned int *)(h.commands + at + 12);
-                }
-            if (fcntl( fd, F_ADDFILESIGS, &sign ))
+            if (!realpath( name, file )) continue;
+            if (!dlopen( file, RTLD_LAZY | RTLD_LOCAL ))
             {
-                dprintf( 2, "fexwasm: signature of %s refused, errno %d\\n", name, errno );
-                close( fd );
+                dprintf( 2, "fexwasm: %s not loaded: %s\\n", name, dlerror() );
                 continue;
             }
-            libs[count].fd = fd;
-            libs[count++].mark = *(unsigned int *)((char *)&h + 0x3ffc);
+            for (n = _dyld_image_count(); n--;)
+            {
+                const char *image = _dyld_get_image_name( n );
+
+                if (!image || !realpath( image, loaded ) || strcmp( file, loaded )) continue;
+                libs[count].code = (const char *)_dyld_get_image_header( n );
+                libs[count].mark = *(const unsigned int *)(libs[count].code + 0x3ffc);
+                count++;
+                break;
+            }
         }
         dprintf( 2, "fexwasm: %d libraries of signed code\\n", count );
     }
-    for (i = 0; i < count; i++) if (libs[i].mark == mark) return libs[i].fd;
-    return -1;
+    for (i = 0; i < count; i++) if (libs[i].mark == mark) return libs[i].code;
+    return NULL;
 }
 
 /* Windows makes the code of a file that it moves writable for a while. Signed code has no addresses in it, and could never run again after that, so it stays
@@ -198,8 +197,11 @@ static int fexwasm_in_place( char *base, size_t size, int prot )
 {
     struct file_view *view = find_view( base, 0 );
     const unsigned int *is;
-    int fd;
+    const char *code;
     char *text;
+    vm_address_t to;
+    vm_prot_t now, most;
+    kern_return_t bad;
     mach_vm_address_t at;
     mach_vm_size_t length = 0;
     vm_region_basic_info_data_64_t info;
@@ -208,7 +210,7 @@ static int fexwasm_in_place( char *base, size_t size, int prot )
 
     if (!view || !(view->protect & SEC_IMAGE) || ios_wow_in_window( base )) return (mprotect)( base, size, prot & ~PROT_EXEC );
     is = (const unsigned int *)((const char *)view->base + 0x28);
-    if (is[0] != 0x63734444 /* DDsc */ || (fd = fexwasm_code( is[4] )) < 0)
+    if (is[0] != 0x63734444 /* DDsc */ || !(code = fexwasm_code( is[4] )))
     {
         if (!ios_in_mach_exc) dprintf( 2, "fexwasm: no signed code for %p %s\\n", view->base, ios_pe_module_name( view->base, view->size ));
         return (mprotect)( base, size, prot & ~PROT_EXEC );
@@ -218,9 +220,12 @@ static int fexwasm_in_place( char *base, size_t size, int prot )
     at = (mach_vm_address_t)text;
     if (!mach_vm_region( mach_task_self(), &at, &length, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &count, &object ) &&
         at <= (mach_vm_address_t)text && (info.protection & VM_PROT_EXECUTE)) return 0;
-    if (mmap( text, is[3], PROT_READ | PROT_EXEC, MAP_PRIVATE | MAP_FIXED, fd, is[1] ) == MAP_FAILED)
+    to = (vm_address_t)text;
+    bad = vm_remap( mach_task_self(), &to, is[3], 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, mach_task_self(), (vm_address_t)code + is[1], FALSE,
+                    &now, &most, VM_INHERIT_COPY );
+    if (bad || !(now & VM_PROT_EXECUTE))
     {
-        dprintf( 2, "fexwasm: signed code %x+%x not mapped at %p, errno %d\\n", is[1], is[3], text, errno );
+        dprintf( 2, "fexwasm: signed code %x+%x not mapped at %p, %d\\n", is[1], is[3], text, bad );
         return -1;
     }
     dprintf( 2, "fexwasm: signed code %x+%x at %p\\n", is[1], is[3], text );
@@ -233,7 +238,7 @@ static int fexwasm_refused( const char *base, const struct pe_image_info *info, 
     const unsigned int *is = (const unsigned int *)(base + 0x28);
 
     if (!fexwasm_plain() || !info->contains_code || (info->machine != IMAGE_FILE_MACHINE_ARM64 && !info->is_hybrid)) return 0;
-    if (is[0] == 0x63734444 && fexwasm_code( is[4] ) >= 0) return 0;
+    if (is[0] == 0x63734444 && fexwasm_code( is[4] )) return 0;
     dprintf( 2, "fexwasm: refused, it has no signed code: %s\\n", name ? debugstr_us( name ) : "?" );
     return 1;
 }

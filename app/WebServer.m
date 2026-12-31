@@ -3,6 +3,7 @@
 // has a setting for it), and the proxy, on a port of this phone alone, answers in the place of the host: with a certificate that the app makes anew at each
 // start and that only the app's own page trusts, and with a password, so that no other app can read here.
 #import <Foundation/Foundation.h>
+#include "Name.h"
 #import <Network/Network.h>
 #import <Security/Security.h>
 #import <WebKit/WebKit.h>
@@ -60,7 +61,7 @@ static NSData *made_certificate(SecKeyRef key) {
 // iOS puts a key and its certificate together only in the keychain. Those of the start before go.
 static sec_identity_t own_identity(void) {
     NSData *tag = [@"com.droiddeck.loopback" dataUsingEncoding:NSUTF8StringEncoding];
-    NSString *label = @"DroidDeck loopback";
+    NSString *label = @APP_NAME " loopback";
     SecItemDelete((__bridge CFDictionaryRef)@{(id)kSecClass: (id)kSecClassKey, (id)kSecAttrApplicationTag: tag});
     SecItemDelete((__bridge CFDictionaryRef)@{(id)kSecClass: (id)kSecClassCertificate, (id)kSecAttrLabel: label});
     CFErrorRef e = NULL;
@@ -103,7 +104,7 @@ static nw_protocol_options_t proxy_part(void) {
             bool may = false;
             for (NSString *line in [text componentsSeparatedByString:@"\r\n"])
                 if ([line.lowercaseString hasPrefix:@"proxy-authorization:"]) may = [[[line substringFromIndex:20] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet] isEqual:wanted];
-            if (!may) { say("HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"DroidDeck\"\r\nContent-Length: 0\r\n\r\n"); return 1; }
+            if (!may) { say("HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"" APP_NAME "\"\r\nContent-Length: 0\r\n\r\n"); return 1; }
             say("HTTP/1.1 200 Connection established\r\n\r\n");
             nw_framer_pass_through_input(f);
             nw_framer_pass_through_output(f);

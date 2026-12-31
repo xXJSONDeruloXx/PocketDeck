@@ -4,7 +4,8 @@
 #   build.sh code       only the code that dev.sh copies to the phone: build/app.dylib and build/libMacShim.dylib
 #   VERSION=1.2.3 build.sh
 #   PIECES=<library.S>  makes that library of signed pieces (pieces/) into pieces.dylib and puts Steam's loader into app.dylib. With STANDALONE=<folder> as well the result is
-#                       build/DroidDeck-standalone.ipa, the app that needs no unlock, see app/pack.py
+#                       build/DroidDeck-appstore.ipa: the app that needs no unlock and has nothing of it, see app/pack.py. tools/check_appstore.py looks through it.
+#   APP_NAME=, BUNDLE_ID=  another name for the app
 set -e
 cd "$(dirname "$0")"
 here=$(pwd -W 2>/dev/null || pwd)  # with a drive on Windows
@@ -26,8 +27,10 @@ APP=(App CefHost WebHost BrowserView WebServer MenuPad MetalFix ValveLoad Leaks 
 SHELL_PARTS=(shell Setup OwnGames Storage ValveUpdate Unlock)                                 # the signed program
 O=build
 [ -z "$STANDALONE" ] || { [ -n "$PIECES" ] || { echo "STANDALONE needs PIECES"; exit 1; }; O=build/standalone FLAGS+=(-DPUBLIC_ONLY) SHELL_PARTS=(shell Setup OwnGames Storage ValveUpdate) APP=(${APP[@]/MetalFix/}); }  # without the unlock, and with nothing that Apple does not publish
+APP_NAME=${APP_NAME:-DroidDeck}; export APP_NAME; FLAGS+=(-DAPP_NAME="\"$APP_NAME\"")
 own() { echo "@rpath/$1$([ -z "$STANDALONE" ] && echo .dylib || echo ".framework/$1")"; }  # where one of the app's libraries is in it
 mkdir -p build $O
+[ "$(cat $O/name 2>/dev/null)" = "$APP_NAME" ] || { rm -f $O/*.o; echo "$APP_NAME" > $O/name; }
 rm -f build/failed
 
 jobs=()
@@ -51,7 +54,8 @@ objects() { for f in "$@"; do echo $O/$f.o; done; }
 # Stand-ins for the Mac functions that Valve's libraries name and that nothing above has
 "${NM[@]}" -gjU $(objects "${SHIM[@]}") | grep '^_' | sort -u > build/have.txt
 sed 's/_REAL$//' build/sdl/names.txt >> build/have.txt
-$PY app/genstubs.py app/stand-ins.txt build/have.txt build/Stubs.m app/stand-ins-data.txt >/dev/null
+grep -v ${STANDALONE:+-e ^_pthread_jit_} -e '^$' app/stand-ins.txt > build/stand-ins.txt
+$PY app/genstubs.py build/stand-ins.txt build/have.txt build/Stubs.m app/stand-ins-data.txt >/dev/null
 "${CC[@]}" "${FLAGS[@]}" "${LIB[@]}" "${FRAMEWORKS[@]}" -install_name $(own libMacShim) $(objects "${SHIM[@]}") build/Stubs.m "${SDL[@]}" -framework CoreMotion -Wl,-dead_strip -o build/libMacShim.dylib
 PARTS=()
 if [ -n "$PIECES" ]; then
@@ -75,7 +79,8 @@ sign() {
 if [ -n "$STANDALONE" ]; then
   "${CC[@]}" "${FLAGS[@]}" "${FRAMEWORKS[@]}" -Wl,-export_dynamic -Wl,-adhoc_codesign -Wl,-dead_strip $(objects "${SHELL_PARTS[@]}") -lz -o build/DroidDeck
   sign
-  $PY app/pack.py build/DroidDeck-standalone.ipa "${VERSION:-0.0.0}"
+  $PY app/pack.py "build/$APP_NAME-appstore.ipa" "${VERSION:-0.0.0}"
+  $PY tools/check_appstore.py "build/$APP_NAME-appstore.ipa"
   exit
 fi
 
