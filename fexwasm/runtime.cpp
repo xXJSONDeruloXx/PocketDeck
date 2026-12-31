@@ -12,16 +12,26 @@ uint8_t *Native::into(uint32_t unit) {
     told(unit); // the guest wrote there
     if (state[unit] == Known && !pinned(unit) && !seconds[unit] && !single[unit] && hooks.second) {
         single[unit] = !(seconds[unit] = hooks.second(unit, nullptr));
-        if (seconds[unit]) {
+        if (seconds[unit] && age[unit] != Absent) {
+            // A move released the old alias, not its queue entry. Reuse
+            // that entry instead of evicting the alias we just obtained.
+            age[unit] = Reused;
+        } else if (seconds[unit]) {
             for (; recent.size() >= kSeconds; recent.pop_front()) { // iOS counts such memory twice
                 const uint32_t old = recent.front();
+                if (seconds[old] && age[old] == Reused) {
+                    age[old] = Queued;
+                    recent.push_back(old);
+                    continue;
+                }
+                age[old] = Absent;
                 if (!seconds[old]) continue;
-                if (again[old]) { again[old] = false; recent.push_back(old); continue; }
                 seconds[old] = hooks.second(old, seconds[old]);
             }
             recent.push_back(unit);
+            age[unit] = Queued;
         }
-    } else again[unit] = true;
+    } else if (seconds[unit]) age[unit] = Reused;
     if (seconds[unit]) return seconds[unit];
     if (!static_cast<Sync<Native> *>(this)->touchLocked(unit)) return nullptr;
     if (hooks.changing) hooks.changing(unit);
