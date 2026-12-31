@@ -1,5 +1,6 @@
 // Development only, on with Documents/leaks.txt: remembers each allocation of 4 KB or more, and one in 32 of the others, until it is freed. Logs which code
 // keeps the most of what was allocated while a game ran.
+#include <sys/resource.h>
 #import <Foundation/Foundation.h>
 #include <dlfcn.h>
 #include <execinfo.h>
@@ -120,6 +121,9 @@ void sample_threads(void) {
     for (int k = 0; k < count; k++) [seen addObject:[NSCountedSet new]];
     NSMutableDictionary<NSNumber *, NSData *> *lines = [NSMutableDictionary new];  // read when first seen: FEX may throw its code away before the end
     NSCountedSet<NSNumber *> *guest = [NSCountedSet new];
+    NSMutableDictionary<NSString *, NSNumber *> *faults = [NSMutableDictionary new];  // the program's page faults since the last look, by what the busiest thread is in
+    struct rusage before = {0}, now;
+    getrusage(RUSAGE_SELF, &before);
     for (int s = 0; s < SAMPLES; s++) {
         for (int k = 0; k < count; k++) @autoreleasepool {
             arm_thread_state64_t a; mach_msg_type_number_t an = ARM_THREAD_STATE64_COUNT;
@@ -133,11 +137,11 @@ void sample_threads(void) {
                 bool chain = pc >= p->kinds && pc < p->kindsEnd;
                 if (!chain && (pc < p->first || pc >= p->other)) continue;
                 uint64_t cell = p->position == 29 ? a.__fp : a.__x[p->position], cells[2];
-                if (chain && cell - p->chains < 1 << 27)
+                if (chain && cell - p->chains < 1 << 28)
                     for (int far = 0; far < 40 && peek(cell, cells, 16); far++, cell += 16)
                         if (cells[0] >= p->backs && cells[0] < p->kindsEnd) { cell = cells[1] - 16; break; }
                 uint64_t code = (cell - p->shift) / 4;
-                if (code - p->arena >= 1 << 27) continue; // of another process with the same library
+                if (code - p->arena >= 1 << 28) continue; // of another process with the same library
                 uint32_t word = 0;
                 if (chain) peek(code, &word, 4);
                 NSNumber *line = @(code & ~63ull);
@@ -149,6 +153,12 @@ void sample_threads(void) {
             }
             if (!what) { char w[300], v[300]; where(w, sizeof w, (void *)pc); where(v, sizeof v, (void *)lr); what = [NSString stringWithFormat:@"native %.120s < %.120s", w, v]; }
             [seen[k] addObject:what];
+            if (!k && !getrusage(RUSAGE_SELF, &now)) {
+                uint64_t header, rip; uint32_t tail;
+                NSString *in = [what hasPrefix:@"native"] ? what : peek(a.__x[28], &header, 8) && peek(header, &tail, 4) && peek(header + tail + 8, &rip, 8) ? [@"guest " stringByAppendingString:guest_place(rip)] : @"?";
+                faults[in] = @(faults[in].longValue + now.ru_minflt + now.ru_majflt - before.ru_minflt - before.ru_majflt);
+                before = now;
+            }
         }
         usleep(1000);
     }
@@ -171,6 +181,7 @@ void sample_threads(void) {
         if ([files countForObject:f] * 50 > whole) [shares appendFormat:@" %@ %lu%%", f, (unsigned long)[files countForObject:f] * 100 / whole];
     probe_log("sample: the game's own code, %lu:%s", whole, shares.UTF8String);
     for (NSNumber *g in guest) [said appendFormat:@"guest %lu %llx %@\n", (unsigned long)[guest countForObject:g], g.unsignedLongLongValue, guest_place(g.unsignedLongLongValue)];
+    for (NSString *f in faults) if (faults[f].longValue) [said appendFormat:@"faults %@ %@\n", faults[f], f];
     for (NSNumber *l in lines) {
         const uint32_t *w = lines[l].bytes;
         [said appendFormat:@"line %llx", l.unsignedLongLongValue];

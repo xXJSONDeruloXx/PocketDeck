@@ -343,6 +343,13 @@ static void tell_memory(void) {
             cycles / seconds / 1e9, seconds * 1e11 / (now - when), done / cycles, shown > 0 ? cycles / shown / 1e6 : 0, energy / (now - when));
         last = use;
     }
+    static struct rusage was;
+    struct rusage r;
+    if (!getrusage(RUSAGE_SELF, &r)) {
+        if (was.ru_utime.tv_sec && now > when) probe_log("system: %.0f%% busy, %ld page faults", ((r.ru_stime.tv_sec - was.ru_stime.tv_sec) * 1e9 + (r.ru_stime.tv_usec - was.ru_stime.tv_usec) * 1e3) * 100 / (now - when),
+            r.ru_minflt + r.ru_majflt - was.ru_minflt - was.ru_majflt);
+        was = r;
+    }
     drawn = pictures; when = now;
     probe_log("memory: %llu MB in use, graphics %lu MB, by label%s, by the system's count graphics %lld media %lld network %lld own %llu compressed %llu", v.phys_footprint >> 20, (unsigned long)[MTLCreateSystemDefaultDevice() currentAllocatedSize] >> 20, line,
         v.ledger_tag_graphics_footprint >> 20, v.ledger_tag_media_footprint >> 20, v.ledger_tag_network_nonvolatile >> 20, v.internal >> 20, v.compressed >> 20);
