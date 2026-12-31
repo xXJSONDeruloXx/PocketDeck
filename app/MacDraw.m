@@ -173,6 +173,16 @@ __attribute__((constructor)) static void complete_nsfont(void) {
 // methods, which hand out the stand-ins' own objects.
 #include <dlfcn.h>
 extern void probe_log(const char *fmt, ...) __attribute__((weak_import));
+#ifdef PUBLIC_ONLY
+// Here the app's own loader (pieces/mac) puts Valve's libraries together: it asks for a stand-in first, and iOS's class stays as it is.
+EX void *shim_class(const char *symbol) {
+    static void *here;
+    Dl_info self;
+    if (!here && dladdr((void *)shim_class, &self)) here = dlopen(self.dli_fname, RTLD_NOW | RTLD_NOLOAD);
+    void *at = here ? dlsym(here, symbol) : NULL;
+    return at && dladdr(at, &self) && self.dli_fbase == (dladdr((void *)shim_class, &self) ? self.dli_fbase : NULL) ? at : NULL;
+}
+#else
 EX void shim_complete_hidden_classes(void) {
     Dl_info self;
     dladdr((void *)shim_complete_hidden_classes, &self);
@@ -197,3 +207,4 @@ EX void shim_complete_hidden_classes(void) {
     }
     free(names);
 }
+#endif

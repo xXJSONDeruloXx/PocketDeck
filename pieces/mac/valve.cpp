@@ -223,6 +223,10 @@ static uint64_t import(Image *image, const char *name, int ordinal, bool weak) {
         if (!(at = uint64_t(dlsym(RTLD_DEFAULT, other + 1)))) fprintf(stderr, "%s: the app has no %s\n", image->name.c_str(), other);
         return gate(name, at);
     }
+    if (!strncmp(name, "_OBJC_CLASS_$_", 14) || !strncmp(name, "_OBJC_METACLASS_$_", 18)) { // iOS has hidden classes named like some of the app's stand-ins, see MacDraw.m
+        static const auto standIn = reinterpret_cast<void *(*)(const char *)>(dlsym(RTLD_DEFAULT, "shim_class"));
+        if (void *it = standIn ? standIn(name + 1) : nullptr) return uint64_t(it);
+    }
 #endif
     if (ordinal > 0 && ordinal <= int(image->libraries.size())) {
         std::string path = image->libraries[ordinal - 1];

@@ -661,7 +661,9 @@ bool cef_host_load(void) {
     }
     NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0], *app = helper_app = lay_out();
     on_chip = access([documents stringByAppendingPathComponent:@"cefsoft.txt"].fileSystemRepresentation, F_OK) != 0;
+#ifndef PUBLIC_ONLY  // which has no Chromium
     if (on_chip) metal_fix([own_folder() stringByAppendingPathComponent:@"angle.metal"]);
+#endif
     void *shim = dlopen(own_library(@"libMacShim").fileSystemRepresentation, RTLD_NOW);
     own_games_wanted = dlsym(RTLD_MAIN_ONLY, "own_games_wanted");
     own_games_done = dlsym(RTLD_MAIN_ONLY, "own_games_done");

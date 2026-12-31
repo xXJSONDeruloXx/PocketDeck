@@ -20,12 +20,12 @@ fi
 FLAGS=(--target=arm64-apple-ios16.0 -fobjc-arc -O1 -g0 -Wall -Wno-incompatible-library-redeclaration -Wno-arc-performSelector-leaks -Wno-unused-command-line-argument -Iapp -Iapp/cef)
 LIB=(-dynamiclib -undefined dynamic_lookup -Wl,-adhoc_codesign -Wl,-rpath,@loader_path -Wl,-rpath,@loader_path/links -Wl,-rpath,@executable_path/Frameworks)
 FRAMEWORKS=(-framework UIKit -framework Foundation -framework CoreFoundation -framework CoreGraphics -framework CoreText -framework QuartzCore -framework Metal
-  -framework IOSurface -framework GameController -framework CoreHaptics -framework AVFAudio -framework AudioToolbox -framework MediaPlayer -framework WebKit -framework UniformTypeIdentifiers)
+  -framework IOSurface -framework GameController -framework CoreHaptics -framework AVFAudio -framework AudioToolbox -framework MediaPlayer -framework WebKit -framework Network -framework Security -framework UniformTypeIdentifiers)
 SHIM=(MacShim MacIpc SdlShim SdlWindows DeckPad SteamInput MacAbsent MacFiles MacDraw MacAudio)   # what a Mac has and an iPhone lacks
-APP=(App CefHost WebHost MetalFix ValveLoad Leaks Games Proton Controls Gamescope)
+APP=(App CefHost WebHost WebServer MetalFix ValveLoad Leaks Games Proton Controls Gamescope)
 SHELL_PARTS=(shell Setup OwnGames Storage ValveUpdate Unlock)                                 # the signed program
 O=build
-[ -z "$STANDALONE" ] || { [ -n "$PIECES" ] || { echo "STANDALONE needs PIECES"; exit 1; }; O=build/standalone FLAGS+=(-DPUBLIC_ONLY) SHELL_PARTS=(shell Setup OwnGames Storage ValveUpdate); }  # without the unlock, and with nothing that Apple does not publish
+[ -z "$STANDALONE" ] || { [ -n "$PIECES" ] || { echo "STANDALONE needs PIECES"; exit 1; }; O=build/standalone FLAGS+=(-DPUBLIC_ONLY) SHELL_PARTS=(shell Setup OwnGames Storage ValveUpdate) APP=(${APP[@]/MetalFix/}); }  # without the unlock, and with nothing that Apple does not publish
 own() { echo "@rpath/$1$([ -z "$STANDALONE" ] && echo .dylib || echo ".framework/$1")"; }  # where one of the app's libraries is in it
 mkdir -p build $O
 rm -f build/failed

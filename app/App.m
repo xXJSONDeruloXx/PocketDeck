@@ -386,7 +386,9 @@ static void run(void) {
     if (!shell_signed()) shell_view(shim.fileSystemRepresentation, NULL, NULL);
     void *lib = dlopen(shim.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL);
     if (!lib) { probe_log("FAILED libMacShim %s", dlerror()); return; }
+#ifndef PUBLIC_ONLY
     ((void (*)(void))dlsym(lib, "shim_complete_hidden_classes"))();
+#endif
     if (valve_test()) return;
     if (shell_signed()) valve_bundled();
     else if (!valve_open(valve_folder, [own_folder() stringByAppendingPathComponent:@"links"])) { not_loaded(@"Steam's files are missing."); return; }

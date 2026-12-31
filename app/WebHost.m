@@ -2,6 +2,7 @@
 // page side is steam-web.js. So neither Valve's helper nor its Chromium is needed, and the pages' scripts run compiled, in a process of iOS's.
 #import <UIKit/UIKit.h>
 #import <WebKit/WebKit.h>
+#include "WebServer.h"
 #import <objc/runtime.h>
 #include <dlfcn.h>
 #include <netinet/in.h>
@@ -53,12 +54,9 @@ static void send_to_steam(int cmd, uint32_t browser, NSData *body) {
     });
 }
 
-// Steam's pages must come from https://steamloopback.host, so the app serves https itself; WebKit allows that only for schemes it says it does not handle.
-static NSString *const HOST = @"steamloopback.host";
-static BOOL (*handles)(id, SEL, NSString *);
-static BOOL handles_other(id c, SEL s, NSString *scheme) { return ![scheme isEqual:@"https"] && handles(c, s, scheme); }
+static NSString *const HOST = @"steamloopback.host";  // where Steam's pages must come from, see WebServer.m
 
-@interface WebHost : NSObject <WKScriptMessageHandler, WKURLSchemeHandler, WKNavigationDelegate>
+@interface WebHost : NSObject <WKScriptMessageHandler, WKNavigationDelegate>
 @end
 static WebHost *host;
 static WKWebView *view;
@@ -241,12 +239,11 @@ static bool all_out(int fd, const void *from, size_t n) {
 @implementation WebHost {
     NSString *base;
     NSArray<NSDictionary *> *routes;
-    NSMutableSet *running;
     NSMutableDictionary<NSNumber *, Socket *> *sockets;
 }
 - (instancetype)init {
     self = [super init];
-    running = [NSMutableSet new]; sockets = [NSMutableDictionary new];
+    sockets = [NSMutableDictionary new];
     return self;
 }
 - (void)userContentController:(WKUserContentController *)c didReceiveScriptMessage:(WKScriptMessage *)m {
@@ -292,47 +289,27 @@ static bool all_out(int fd, const void *from, size_t n) {
         if (spare.length && ![fm fileExistsAtPath:file]) file = [spare stringByAppendingPathComponent:rest];
         *remote = far.length ? [far stringByAppendingString:rest] : nil;
     }
-    return file.stringByStandardizingPath;
+    return [path.pathComponents containsObject:@".."] ? nil : file.stringByStandardizingPath;
 }
-- (void)answer:(id<WKURLSchemeTask>)task response:(NSURLResponse *)r data:(NSData *)d error:(NSError *)e {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (![running containsObject:task]) return;
-        [running removeObject:task];
-        if (!r) { [task didFailWithError:e]; return; }
-        [task didReceiveResponse:r]; [task didReceiveData:d ?: [NSData data]]; [task didFinish];
-    });
-}
-- (void)answer:(id<WKURLSchemeTask>)task file:(NSString *)file data:(NSData *)d {
+// Any thread
+- (void)answer:(NSString *)path with:(void (^)(NSString *type, NSData *body))with {
     static NSDictionary *kinds;
-    if (!kinds) kinds = @{@"js": @"text/javascript", @"css": @"text/css", @"html": @"text/html; charset=utf-8", @"svg": @"image/svg+xml",
-                          @"png": @"image/png", @"jpg": @"image/jpeg", @"gif": @"image/gif", @"webp": @"image/webp", @"json": @"application/json",
-                          @"ttf": @"font/ttf", @"woff2": @"font/woff2", @"wav": @"audio/wav", @"webm": @"video/webm", @"mp4": @"video/mp4"};
-    NSDictionary *head = @{@"Content-Type": kinds[file.pathExtension.lowercaseString] ?: @"application/octet-stream",
-                           @"Content-Length": @(d.length).stringValue, @"Access-Control-Allow-Origin": @"*"};
-    [self answer:task response:[[NSHTTPURLResponse alloc] initWithURL:task.request.URL statusCode:d ? 200 : 404 HTTPVersion:@"HTTP/1.1" headerFields:head] data:d error:nil];
-}
-- (void)webView:(WKWebView *)w startURLSchemeTask:(id<WKURLSchemeTask>)task {
-    [running addObject:task];
-    NSURL *url = task.request.URL;
-    if (![url.host isEqual:HOST]) {
-        [[NSURLSession.sharedSession dataTaskWithRequest:task.request completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
-            if (!r) probe_log("web: request to %s failed: %s", url.host.UTF8String, e.localizedDescription.UTF8String);
-            [self answer:task response:r data:d error:e];
-        }] resume];
-        return;
-    }
-    if ([url.path isEqual:@"/__outer.html"]) {
-        [self answer:task file:@"outer.html" data:[[NSString stringWithFormat:@"<!doctype html><meta name=viewport content='width=%.0f,initial-scale=%.5f,minimum-scale=%.5f,"
-            "maximum-scale=%.5f,user-scalable=no'><body style='margin:0;background:#000'>", page_size.width, page_scale, page_scale, page_scale] dataUsingEncoding:NSUTF8StringEncoding]];
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ kinds = @{@"js": @"text/javascript", @"css": @"text/css", @"html": @"text/html; charset=utf-8", @"svg": @"image/svg+xml",
+        @"png": @"image/png", @"jpg": @"image/jpeg", @"gif": @"image/gif", @"webp": @"image/webp", @"json": @"application/json",
+        @"ttf": @"font/ttf", @"woff2": @"font/woff2", @"wav": @"audio/wav", @"webm": @"video/webm", @"mp4": @"video/mp4"}; });
+    if ([path isEqual:@"/__outer.html"]) {
+        with(kinds[@"html"], [[NSString stringWithFormat:@"<!doctype html><meta name=viewport content='width=%.0f,initial-scale=%.5f,minimum-scale=%.5f,"
+            "maximum-scale=%.5f,user-scalable=no'><body style='margin:0;background:#000'>", page_size.width, page_scale, page_scale, page_scale] dataUsingEncoding:NSUTF8StringEncoding]);
         return;
     }
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSString *remote = nil, *file = [self fileFor:url.path remote:&remote];
+        NSString *remote = nil, *file = [self fileFor:path remote:&remote], *type = kinds[file.pathExtension.lowercaseString] ?: @"application/octet-stream";
         BOOL ours = [file hasPrefix:[NSHomeDirectory().stringByStandardizingPath stringByAppendingString:@"/"]];
         NSData *d = ours ? [NSData dataWithContentsOfFile:file options:NSDataReadingMappedIfSafe error:nil] : nil;
         if (d || !remote) {
-            if (!d) probe_log("web: no file for %s", url.path.UTF8String);
-            [self answer:task file:file data:d];
+            if (!d) probe_log("web: no file for %s", path.UTF8String);
+            with(type, d);
             return;
         }
         // Pictures Steam keeps on its servers are saved where Steam looks for them.
@@ -342,11 +319,18 @@ static bool all_out(int fd, const void *from, size_t n) {
                 [NSFileManager.defaultManager createDirectoryAtPath:file.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
                 [good writeToFile:file atomically:YES];
             }
-            [self answer:task file:file data:good];
+            with(type, good);
         }] resume];
     });
 }
-- (void)webView:(WKWebView *)w stopURLSchemeTask:(id<WKURLSchemeTask>)task { [running removeObject:task]; }
+- (void)webView:(WKWebView *)w didReceiveAuthenticationChallenge:(NSURLAuthenticationChallenge *)asked completionHandler:(void (^)(NSURLSessionAuthChallengeDisposition, NSURLCredential *))then {
+    bool ours = [asked.protectionSpace.authenticationMethod isEqual:NSURLAuthenticationMethodServerTrust] && web_server_trusted(asked);
+    static int said;
+    if (said++ < 10) probe_log("web: asked about %s (%s): %s", asked.protectionSpace.host.UTF8String, asked.protectionSpace.authenticationMethod.UTF8String, ours ? "this app's own" : "not ours");
+    if (ours)
+        then(NSURLSessionAuthChallengeUseCredential, [NSURLCredential credentialForTrust:asked.protectionSpace.serverTrust]);
+    else then(NSURLSessionAuthChallengePerformDefaultHandling, nil);
+}
 - (void)webView:(WKWebView *)w didFailProvisionalNavigation:(WKNavigation *)n withError:(NSError *)e { probe_log("web: page failed: %s", e.localizedDescription.UTF8String); }
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)w { probe_log("web: the page's process ended"); }
 @end
@@ -387,11 +371,9 @@ void web_host_start(UIView *in, NSString *folder) {
     dispatch_async(dispatch_get_main_queue(), ^{
         waiting = [NSMutableArray new];
         host = [WebHost new];
-        handles = (BOOL (*)(id, SEL, NSString *))method_setImplementation(class_getClassMethod(WKWebView.class, @selector(handlesURLScheme:)), (IMP)handles_other);
         WKWebViewConfiguration *c = [WKWebViewConfiguration new];
         c.allowsInlineMediaPlayback = YES; c.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
         c.websiteDataStore = WKWebsiteDataStore.defaultDataStore;
-        [c setURLSchemeHandler:host forURLScheme:@"https"];
         [c.userContentController addScriptMessageHandler:host name:@"host"];
         // Development only: a newer page side in Documents goes before the app's own.
         NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0];
@@ -420,7 +402,9 @@ void web_host_start(UIView *in, NSString *folder) {
                 [view callAsyncJavaScript:@"return await __try(code)" arguments:@{@"code": text} inFrame:nil inContentWorld:WKContentWorld.pageWorld
                         completionHandler:^(id r, NSError *e) { probe_log("script: %s", [e ?: r ?: @"nothing" description].UTF8String); }];
             }];
-        [view loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://steamloopback.host/__outer.html"]]];
+        web_server_start(c.websiteDataStore, ^(NSString *path, void (^with)(NSString *, NSData *)) { [host answer:path with:with]; }, ^(bool good) {
+            if (good) [view loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://steamloopback.host/__outer.html"]]];
+        });
     });
     pthread_t t;
     pthread_attr_t a;
