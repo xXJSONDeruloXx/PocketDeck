@@ -15,6 +15,7 @@ SIGNED = pathlib.Path(__file__).parent.parent / "fexwasm/wine/signed.py"
 to, proton = map(pathlib.Path, sys.argv[1:3])
 arm64, arm64ec, i386 = ({f.name: f for d in a.split(",") for f in sorted(pathlib.Path(d).iterdir()) if f.is_file()} for a in sys.argv[3:6])
 others, libwindows, state, vulkan = map(pathlib.Path, sys.argv[6:])
+last, to = to, to.with_name(to.name + ".new")  # the last stage stays until this one is whole
 if to.exists():
     shutil.rmtree(to)
 (to / "app/Frameworks").mkdir(parents=True)
@@ -62,3 +63,6 @@ for f in (libwindows, vulkan):
 for part in ("app", "windows"):
     print(part, sum(f.stat().st_size for f in (to / part).rglob("*") if f.is_file()) >> 20, "MB")
 print({k: len(v) for k, v in marks.items()})
+if last.exists():
+    shutil.rmtree(last)
+to.rename(last)
