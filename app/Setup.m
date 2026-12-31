@@ -491,7 +491,7 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
 - (void)drawStorage {
     [self add:stack(UILayoutConstraintAxisVertical, 2, @[text(@"Storage", 28, UIFontWeightBold, UIColor.whiteColor),
         text([bytes(self.space) stringByAppendingString:@" free"], 15, UIFontWeightRegular, self.space < 2e9 ? AMBER : SOFT)]) space:12];
-    [self.bottom addArrangedSubview:[self button:@"Done" does:^{ [self openStorage:false]; }]];
+    if (!self.clearing) [self.bottom addArrangedSubview:[self button:@"Done" does:^{ [self openStorage:false]; }]];
     if (!self.stored || self.clearing) {
         UIActivityIndicatorView *turning = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
         [turning startAnimating];
@@ -707,9 +707,10 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
 }
 #endif
 - (void)openStorage:(bool)open {
+    if (self.clearing || (open && (self.busy || self.copying || self.started || self.starting))) return;
     self.storage = open;
     self.scroll.contentOffset = CGPointZero;
-    if (open && !self.clearing) [self measure]; else [self refresh];
+    if (open) [self measure]; else [self refresh];
 }
 - (void)measure {
     self.stored = nil;
@@ -726,7 +727,8 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
     });
 }
 - (void)clear:(NSDictionary *)item {
-    if (self.clearing || self.started) return;
+    if (!self.storage || self.clearing || self.started || self.starting || self.busy || self.copying ||
+        !self.stored || [self.stored indexOfObjectIdenticalTo:item] == NSNotFound) return;
     self.clearing = true;
     [self refresh];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -784,7 +786,7 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
 }
 #endif
 - (void)download {
-    if (self.busy) return;
+    if (self.busy || self.clearing || self.storage) return;
     if (shell_standalone()) self.downloadingSigned = true;
     self.busy = true;
     self.problem = nil;
