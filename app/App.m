@@ -371,7 +371,7 @@ static bool addresses_enough(void) {
 }
 static void run(void) {
     loading = mach_thread_self();
-    if (game_test()) return;
+    if (shell_development() && game_test()) return;
     if (!in_pieces() && !addresses_enough()) {
         bool right = app_has_memory_right();
         tell("iOS refuses the 2 x 16 GB of addresses that Steam's browser needs; memory right %d", right);
@@ -382,7 +382,7 @@ static void run(void) {
     }
     // SteamOS's own first setup is about plugging in a keyboard and updating the system.
     for (NSString *n in @[@"CompletedOOBEStage1", @"CompletedOOBE"]) registry_default(n, @"1");
-    if ([NSFileManager.defaultManager fileExistsAtPath:[documents stringByAppendingPathComponent:@"leaks.txt"]]) leaks_start();
+    if (shell_development() && [NSFileManager.defaultManager fileExistsAtPath:[documents stringByAppendingPathComponent:@"leaks.txt"]]) leaks_start();
     NSString *shim = own_library(@"libMacShim");
     if (!shell_signed()) shell_view(shim.fileSystemRepresentation, NULL, NULL);
     void *lib = dlopen(shim.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL);
@@ -390,7 +390,7 @@ static void run(void) {
 #ifndef PUBLIC_ONLY
     ((void (*)(void))dlsym(lib, "shim_complete_hidden_classes"))();
 #endif
-    if (valve_test()) return;
+    if (shell_development() && valve_test()) return;
     if (shell_signed()) valve_bundled();
     else if (!valve_open(valve_folder, [own_folder() stringByAppendingPathComponent:@"links"])) { not_loaded(@"Steam's files are missing."); return; }
     if (shell_standalone()) {  // the pages in WebKit, and games from pieces too
