@@ -8,9 +8,10 @@ const UNITS = 1 << 22; // flags[unit]: the shelf has it
 export const shelfFlags = () => new Uint8Array(new SharedArrayBuffer(UNITS));
 export function shelf(flags) {
     const kept = new Map(); // unit -> { module, holders }
-    const leave = (thread, unit) => {
-        const it = kept.get(unit);
-        if (!it?.holders.delete(thread) || it.holders.size) return;
+    const leave = (thread, unit, it = kept.get(unit)) => {
+        if (!it) return;
+        if (it.holders.size > 1) { it.holders.delete(thread); return; }
+        if (!it.holders.has(thread)) return;
         Atomics.store(flags, unit, 0);
         kept.delete(unit);
     };
@@ -27,7 +28,8 @@ export function shelf(flags) {
                 Atomics.store(flags, unit, 1);
             }
         },
-        over(thread) { for (const unit of [...kept.keys()]) leave(thread, unit); },
+        // leave can remove the current entry, never insert one. Avoid copying the entire shelf at exit.
+        over(thread) { kept.forEach((it, unit) => leave(thread, unit, it)); },
     };
 }
 export function borrower(flags, post) {
