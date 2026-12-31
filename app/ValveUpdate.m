@@ -172,6 +172,19 @@ static NSString *read_list(NSString *system, NSMutableDictionary *files, NSMutab
     return version;
 }
 
+// A receipt may survive a missing directory or a failed unpack. Reuse
+// only a real directory and the receipt for the payload we expect.
+static bool has_entries(NSString *dir) {
+    struct stat st;
+    if (lstat(dir.fileSystemRepresentation, &st) || !S_ISDIR(st.st_mode)) return false;
+    return [FM enumeratorAtPath:dir].nextObject != nil;
+}
+static bool present(NSString *version, NSString *package, NSString *hash) {
+    if (!has_entries(at(version, package))) return false;
+    NSString *note = at(version, [@"have/" stringByAppendingString:package]);
+    return [[NSString stringWithContentsOfFile:note encoding:NSUTF8StringEncoding error:nil] isEqual:hash];
+}
+
 static NSString *install_packages(NSString *version, NSDictionary *files, NSDictionary *hashes, NSDictionary *sizes, Tell tell);
 static NSString *pinned_version(void) {
     return [NSString stringWithContentsOfFile:[NSBundle.mainBundle pathForResource:@"steam-build" ofType:@"txt"] encoding:NSUTF8StringEncoding error:nil];
@@ -211,10 +224,12 @@ static NSString *install_packages(NSString *version, NSDictionary *files, NSDict
         NSString *to = at(version, p), *note = [@"have/" stringByAppendingString:p], *hash = hashes[p];
         bool windowsPart = [p isEqual:FOR_WINDOWS];
         if ((!windowsPart || windows_files(version)) &&
-            [[NSString stringWithContentsOfFile:at(version, note) encoding:NSUTF8StringEncoding error:nil] isEqual:hash]) continue;
+            present(version, p, hash)) continue;
+        // Never leave the previous digest covering a partial replacement.
+        if (unlink(at(version, note).fileSystemRepresentation) && errno != ENOENT) return nil;
         [FM removeItemAtPath:to error:nil];
         if (before && ![before isEqual:version] && (!windowsPart || windows_files(before)) &&
-            [[NSString stringWithContentsOfFile:at(before, note) encoding:NSUTF8StringEncoding error:nil] isEqual:hash] &&
+            present(before, p, hash) &&
             !clonefile(at(before, p).fileSystemRepresentation, to.fileSystemRepresentation, 0)) {
             probe_log("update: %s unchanged", p.UTF8String);
         } else {
@@ -227,7 +242,7 @@ static NSString *install_packages(NSString *version, NSDictionary *files, NSDict
             unlink(zip.fileSystemRepresentation);
             probe_log("update: %s, %.1f MB, hash matches", p.UTF8String, d.length / 1e6);
         }
-        if (windowsPart && !windows_files(version)) return nil;
+        if (!has_entries(to) || (windowsPart && !windows_files(version))) return nil;
         if (![hash writeToFile:at(version, note) atomically:YES encoding:NSUTF8StringEncoding error:nil]) return nil;
     }
     if (![NSData.data writeToFile:at(version, @"complete") atomically:YES]) return nil;
@@ -287,31 +302,58 @@ static void set_base(void) {
     [[NSURL fileURLWithPath:base isDirectory:YES] setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
 }
 bool valve_here(void) { set_base(); return choose(); }
+static NSDictionary *pinned_packages(NSString *v) {
+    NSData *data = [NSData dataWithContentsOfFile:[NSBundle.mainBundle pathForResource:@"steam-packages" ofType:@"json"]];
+    NSDictionary *manifest = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    if (!v.length || ![manifest isKindOfClass:NSDictionary.class] || ![manifest[@"version"] isEqual:v]) return nil;
+    NSDictionary *packages = manifest[@"packages"];
+    if (![packages isKindOfClass:NSDictionary.class]) return nil;
+    // Require the same core inventory as tools/pin_steam.py before downloading or launching.
+    for (NSString *key in @[FOR_WINDOWS, @"bins_osx", @"bins_client_osx", @"webkit_osx", @"webhelpers_osx", @"steamui_websrc_all"])
+        if (!packages[key]) return nil;
+    NSCharacterSet *badName = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"].invertedSet;
+    NSCharacterSet *badFile = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-"].invertedSet;
+    NSCharacterSet *badHash = [NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"].invertedSet;
+    for (NSString *name in packages) {
+        NSArray *p = packages[name];
+        NSString *prefix = [name stringByAppendingString:@".zip."];
+        if (!name.length || [name rangeOfCharacterFromSet:badName].location != NSNotFound ||
+            ![p isKindOfClass:NSArray.class] || p.count != 3 || ![p[0] isKindOfClass:NSString.class] ||
+            ![p[0] hasPrefix:prefix] || [p[0] length] == prefix.length || [p[0] rangeOfCharacterFromSet:badFile].location != NSNotFound ||
+            ![p[1] isKindOfClass:NSString.class] || [p[1] length] != 64 || [p[1] rangeOfCharacterFromSet:badHash].location != NSNotFound ||
+            ![p[2] isKindOfClass:NSNumber.class] || CFGetTypeID((__bridge CFTypeRef)p[2]) == CFBooleanGetTypeID() ||
+            CFNumberIsFloatType((__bridge CFNumberRef)p[2]) || [p[2] longLongValue] <= 0) return nil;
+    }
+    return packages;
+}
 bool valve_pinned_here(void) {
     set_base();
     NSString *v = pinned_version();
-    return complete_version(v);
+    if (!complete_version(v)) return false;
+    NSDictionary *packages = pinned_packages(v);
+    if (!packages) return false;
+    for (NSString *name in packages)
+        if (!present(v, name, packages[name][1])) return false;
+    return true;
 }
 bool valve_download_pinned(Tell tell) {
     set_base();
     NSString *v = pinned_version();
-    NSData *data = [NSData dataWithContentsOfFile:[NSBundle.mainBundle pathForResource:@"steam-packages" ofType:@"json"]];
-    NSDictionary *manifest = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-    if (!v.length || ![manifest[@"version"] isEqual:v]) return false;
+    NSDictionary *packages = pinned_packages(v);
+    if (!packages) return false;
     NSMutableDictionary *files = [NSMutableDictionary new], *hashes = [NSMutableDictionary new], *sizes = [NSMutableDictionary new];
-    for (NSString *name in manifest[@"packages"]) {
-        NSArray *p = manifest[@"packages"][name];
-        if (p.count != 3 || ![p[0] hasPrefix:[name stringByAppendingString:@".zip."]] || [p[0] containsString:@"/"] || [p[1] length] != 64) return false;
+    for (NSString *name in packages) {
+        NSArray *p = packages[name];
         files[name] = p[0];
         hashes[name] = p[1];
         sizes[name] = p[2];
     }
-    return files[@"steamui_websrc_all"] && files[@"bins_client_osx"] && files[FOR_WINDOWS] && install_packages(v, files, hashes, sizes, tell);
+    return install_packages(v, files, hashes, sizes, tell);
 }
 NSString *valve_local(NSString *steam, bool prepare) {
     set_base();
     NSString *version = prepare ? choose() : pinned_version();
-    if (!complete_version(version)) return nil;
+    if (prepare ? !complete_version(version) : !valve_pinned_here()) return nil;
     if (!prepare && !lay_shared(version, steam)) return nil;
     in_use = version;
     return at(version, @"");
