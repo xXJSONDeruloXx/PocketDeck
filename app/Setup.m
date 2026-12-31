@@ -229,7 +229,7 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
         self.signedStart = self.prepare || [args containsObject:@"--signed-steam"];
         bool automatic = ![args containsObject:@"--setup"] && [SAVED boolForKey:@"startAtOnce"];
         bool signedPreference = [SAVED boolForKey:@"signedSteam"];
-        if (automatic && signedPreference && signed_client() && valve_pinned_here()) self.signedStart = true;
+        if (!shell_standalone() && automatic && signedPreference && signed_client() && valve_pinned_here()) self.signedStart = true;
         if (shell_standalone()) self.signedStart = self.signedStart || (automatic && [self page] == HOME);
         self.starting = !self.signedStart && automatic && !signedPreference && [self page] == HOME;
     }
