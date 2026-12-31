@@ -72,10 +72,16 @@ struct Map {
     struct Entry { uint32_t a, b, offset, id; };
     const Entry *all;
     uint32_t mask;
-    static uint32_t hash(uint32_t a, uint32_t b) { const uint64_t h = (uint64_t(a) << 32 | b) * 0x9E3779B97F4A7C15ull; return uint32_t(h >> 32); }
+    template<bool Fold>
+    static uint32_t hash(uint32_t a, uint32_t b) {
+        const uint64_t h = (uint64_t(a) << 32 | b) * 0x9E3779B97F4A7C15ull;
+        // Opcode keys often differ only in their high bits. Sequence IDs already spread well.
+        return uint32_t((h >> 32) ^ (Fold ? h >> 48 : 0));
+    }
     const uint32_t *take(const uint32_t *at, uint32_t slots) { all = reinterpret_cast<const Entry *>(at); mask = slots - 1; return at + slots * 4; }
+    template<bool Fold = true>
     const Entry *find(uint32_t a, uint32_t b) const {
-        for (uint32_t i = hash(a, b) & mask; all[i].id; i = (i + 1) & mask) if (all[i].a == a && all[i].b == b) return &all[i];
+        for (uint32_t i = hash<Fold>(a, b) & mask; all[i].id; i = (i + 1) & mask) if (all[i].a == a && all[i].b == b) return &all[i];
         return nullptr;
     }
 };
@@ -244,7 +250,7 @@ bool start(bool is64) {
 #endif
     }
     position = is64 ? kPosition64 : 29;
-    if (static_cast<const uint8_t *>(other) - first != t[3] || kindsEnd - kindsAt != t[5]) return false; // gen.py counted wrong
+    if (static_cast<const uint8_t *>(other) - first + 2 != t[3] || kindsEnd - kindsAt != t[5]) return false; // bit 1 of the aligned size identifies folded opcode tables
     const uint32_t *row = kinds.take(sequences.take(singles.take(t + 8, t[0]), t[1]), t[4]);
     helpers = row, combinations = helpers + t[6], marks = combinations + t[7];
     combinationCount = t[7];
@@ -417,7 +423,7 @@ static void usual(uint64_t begin, uint64_t stop, bool rest) {
             if (number && found[i] && found[i]->offset & kPlain) found[i] = nullptr;
             const Map::Entry *best = found[i], *e = best;
             for (size_t k = i + 1; e && k < n && found[k]; k++) {
-                e = sequences.find(e->id, found[k]->id);
+                e = sequences.find<false>(e->id, found[k]->id);
                 if (e) best = e;
             }
             joined += best != found[i];
