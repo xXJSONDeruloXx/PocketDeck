@@ -5,7 +5,7 @@
     and \r, \r, #0xfffffffffffffff8
 .endm
 
-// x17: where in the program's code. Everything else as for a call there.
+// x17: where in the program's code, and the top bit when valve_returned is to see the result. Everything else as for a call there.
 .globl _valve_enter
 .p2align 4
 _valve_enter:
@@ -14,7 +14,8 @@ _valve_enter:
     cbz x16, 2f
 1:  stp x28, x30, [x16]
     mov x28, sp
-    str x28, [x16, #16]
+    stp x28, x17, [x16, #16]
+    and x17, x17, #0x7fffffffffffffff
     add x16, x16, #32
     THREAD x28
     str x16, [x28, #4016]
@@ -61,6 +62,8 @@ _valve_back:
     ldr x28, [x17, #16]
     cmp x28, x30
     b.ne 3b
+    ldr x30, [x17, #24]
+    tbnz x30, #63, 12f
     str xzr, [x17, #16]
     ldp x28, x30, [x17]
     ldr x17, [x16, #4016]
@@ -71,6 +74,20 @@ _valve_back:
 6:  THREAD x16
     str x17, [x16, #4016]
     ret
+12: str xzr, [x17, #24]
+    sub sp, sp, #96
+    stp x0, x1, [sp]
+    stp q0, q1, [sp, #16]
+    stp q2, q3, [sp, #48]
+    str x29, [sp, #80]
+    mov x29, sp
+    bl _valve_returned
+    ldp x0, x1, [sp]
+    ldp q0, q1, [sp, #16]
+    ldp q2, q3, [sp, #48]
+    ldr x29, [sp, #80]
+    add sp, sp, #96
+    b _valve_back
 
 // The program's own setjmp and longjmp: its x28 is in the thread's slot, the real one is our position
 .globl _valve_setjmp

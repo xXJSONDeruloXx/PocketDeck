@@ -42,7 +42,9 @@ uint64_t valve_call5(uint64_t at, uint64_t a, uint64_t b, uint64_t c, uint64_t d
 static double now() { timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
 
 struct Image {
-    std::string name, path;
+    std::string name, path, as; // as: what the app calls it
+    int group = 0;           // the one whose libraries it uses: a game has a Steam library of its own
+    uint64_t first = 0, entry = 0; // the address it is made for; where a program begins
     uint8_t *file, *base;
     size_t size = 0;
     const uint8_t *exports = nullptr, *fixups = nullptr;
@@ -58,8 +60,9 @@ static std::set<std::string> absent;
 
 static uint64_t number(const uint8_t *&p) { uint64_t v = 0; int s = 0; do v |= uint64_t(*p & 127) << s, s += 7; while (*p++ & 128); return v; }
 static const char *leaf(const char *s) { const char *l = strrchr(s, '/'); return l ? l + 1 : s; }
-static Image *imageNamed(const char *path) {
-    for (auto *i : images) if (i->name == leaf(path)) return i;
+static Image *imageNamed(const char *path, int group = 0) {
+    for (auto *i : images) if (i->group == group && (i->name == leaf(path) || i->as == leaf(path))) return i;
+    for (auto *i : images) if (!i->group && i->name == leaf(path)) return i;
     return nullptr;
 }
 static Image *imageAt(uint64_t at) {
@@ -102,7 +105,8 @@ static bool codeAt(uint64_t at) {
     if (Image *i = imageAt(at)) for (auto &s : i->sections) if (s.flags & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS) && at - uint64_t(i->base) - s.at < s.size) return true;
     return false;
 }
-static uint64_t anywhere(const char *name) {
+static uint64_t anywhere(const char *name, int group = 0) {
+    if (group) for (auto *i : images) if (i->group == group) if (const uint64_t at = exported(i, name)) return at;
     for (auto *i : images) if (const uint64_t at = exported(i, name)) return at;
     return uint64_t(dlsym(RTLD_DEFAULT, name + 1));
 }
@@ -152,7 +156,7 @@ uint64_t valve_variables(uint64_t key) {
     abort();
 }
 
-static Image *map(const char *path) {
+static Image *map(const char *path, const char *as = "", int group = 0) {
     const int fd = open(path, O_RDONLY);
     struct stat st;
     if (fd < 0 || fstat(fd, &st)) { fprintf(stderr, "no %s\n", path); exit(1); }
@@ -163,13 +167,18 @@ static Image *map(const char *path) {
     }
     auto *image = new Image;
     image->name = leaf(path);
+    image->as = as;
+    image->group = group;
     image->path = path;
     if (const char *folder = getenv("STEAM_BASE_FOLDER")) image->path = std::string(folder) + "/" + image->name; // it finds its folder through its libraries
     image->file = f;
     const auto *h = reinterpret_cast<mach_header_64 *>(f);
     const auto each = [&](auto what) { const uint8_t *c = reinterpret_cast<const uint8_t *>(h + 1); for (uint32_t i = 0; i < h->ncmds; i++, c += reinterpret_cast<const load_command *>(c)->cmdsize) what(reinterpret_cast<const load_command *>(c)); };
     each([&](const load_command *c) {
-        if (c->cmd == LC_SEGMENT_64) if (const auto *s = reinterpret_cast<const segment_command_64 *>(c); strcmp(s->segname, "__LINKEDIT")) image->size = std::max<size_t>(image->size, s->vmaddr + s->vmsize);
+        if (c->cmd != LC_SEGMENT_64) return;
+        const auto *s = reinterpret_cast<const segment_command_64 *>(c);
+        if (!strcmp(s->segname, "__TEXT")) image->first = s->vmaddr;
+        if (strcmp(s->segname, "__LINKEDIT") && s->maxprot) image->size = std::max<size_t>(image->size, s->vmaddr + s->vmsize - image->first);
     });
     image->base = static_cast<uint8_t *>(pieces::allocate(image->size));
     if (!image->base) { fprintf(stderr, "no room for %s\n", path); exit(1); }
@@ -178,20 +187,22 @@ static Image *map(const char *path) {
         switch (c->cmd) {
         case LC_SEGMENT_64: {
             const auto *s = reinterpret_cast<const segment_command_64 *>(c);
-            image->segments.push_back(s->vmaddr);
-            if (!strcmp(s->segname, "__LINKEDIT")) break;
+            const uint64_t to = s->vmaddr - image->first;
+            image->segments.push_back(to);
+            if (!strcmp(s->segname, "__LINKEDIT") || !s->maxprot) break;
             // The file itself, so that the system can take back what is not written.
             const uint64_t from = f + s->fileoff - whole, pages = s->filesize & ~uint64_t(vm_page_size - 1);
-            const bool mapped = pages && !((from | s->vmaddr) & (vm_page_size - 1)) &&
-                mmap(image->base + s->vmaddr, pages, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_FIXED, fd, off_t(from)) != MAP_FAILED;
+            const bool mapped = pages && !((from | to) & (vm_page_size - 1)) &&
+                mmap(image->base + to, pages, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_FIXED, fd, off_t(from)) != MAP_FAILED;
             const uint64_t done = mapped ? pages : 0;
-            memcpy(image->base + s->vmaddr + done, f + s->fileoff + done, s->filesize - done);
+            memcpy(image->base + to + done, f + s->fileoff + done, s->filesize - done);
             const auto *k = reinterpret_cast<const section_64 *>(s + 1);
-            for (uint32_t i = 0; i < s->nsects; i++) image->sections.push_back({std::string(k[i].segname, strnlen(k[i].segname, 16)), std::string(k[i].sectname, strnlen(k[i].sectname, 16)), k[i].addr, k[i].size, k[i].flags});
+            for (uint32_t i = 0; i < s->nsects; i++) image->sections.push_back({std::string(k[i].segname, strnlen(k[i].segname, 16)), std::string(k[i].sectname, strnlen(k[i].sectname, 16)), k[i].addr - image->first, k[i].size, k[i].flags});
             break; }
         case LC_LOAD_DYLIB: case LC_LOAD_WEAK_DYLIB: case LC_REEXPORT_DYLIB: case LC_LOAD_UPWARD_DYLIB:
             image->libraries.push_back(reinterpret_cast<const char *>(at + reinterpret_cast<const dylib_command *>(c)->dylib.name.offset));
             break;
+        case LC_MAIN: image->entry = reinterpret_cast<const entry_point_command *>(c)->entryoff; break;
         case LC_DYLD_EXPORTS_TRIE: if (reinterpret_cast<const linkedit_data_command *>(c)->datasize) image->exports = f + reinterpret_cast<const linkedit_data_command *>(c)->dataoff; break;
         case LC_DYLD_CHAINED_FIXUPS: image->fixups = f + reinterpret_cast<const linkedit_data_command *>(c)->dataoff; break;
         }
@@ -217,7 +228,7 @@ static uint64_t import(Image *image, const char *name, int ordinal, bool weak) {
         std::string path = image->libraries[ordinal - 1];
         if (const size_t v = path.find(".framework/Versions/"); v != std::string::npos) path = path.substr(0, v + 11) + leaf(path.c_str()); // as an iPhone has them
         const char *from = path.c_str();
-        if (Image *i = imageNamed(from)) at = exported(i, name);
+        if (Image *i = imageNamed(from, image->group)) at = exported(i, name);
         else {
             static std::map<std::string, void *> opened;
             auto [it, fresh] = opened.try_emplace(from, nullptr);
@@ -226,7 +237,7 @@ static uint64_t import(Image *image, const char *name, int ordinal, bool weak) {
             if (it->second) at = uint64_t(dlsym(it->second, name + 1));
         }
     }
-    if (!at) at = anywhere(name);
+    if (!at) at = anywhere(name, image->group);
     at = gate(name, at);
     if (!at && !weak && absent.insert(name).second) fprintf(stderr, "%s: nothing has %s\n", image->name.c_str(), name);
 #ifdef PIECES_APP
@@ -261,7 +272,7 @@ static void bind(Image *image) {
                 uint64_t v;
                 memcpy(&v, at, 8);
                 const uint64_t next = v >> 51 & 4095;
-                const uint64_t now = v >> 63 ? to[v & 0xffffff] + (v >> 24 & 255) : uint64_t(image->base) + (v & 0xfffffffff) + ((v >> 36 & 255) << 56);
+                const uint64_t now = v >> 63 ? to[v & 0xffffff] + (v >> 24 & 255) : uint64_t(image->base) + (v & 0xfffffffff) - (format == 2 ? image->first : 0) + ((v >> 36 & 255) << 56);
                 memcpy(at, &now, 8);
                 if (!next) break;
                 at += next * 4;
@@ -283,7 +294,8 @@ static void prepare(Image *image) {
         for (auto &s : image->sections) if ((s.flags & 255) == S_THREAD_LOCAL_VARIABLES) for (uint64_t i = 0; i < s.size; i += 24) *reinterpret_cast<uint64_t *>(image->base + s.at + i + 8) = image->key;
     }
 }
-static void finish() { // when all are bound
+static void finish(size_t from) { // when all are bound
+    const std::vector<Image *> images(::images.begin() + from, ::images.end());
     uint64_t kinds[3] = {uint64_t(dlsym(RTLD_DEFAULT, "_ZTVN10__cxxabiv117__class_type_infoE")) + 16, uint64_t(dlsym(RTLD_DEFAULT, "_ZTVN10__cxxabiv120__si_class_type_infoE")) + 16,
                          uint64_t(dlsym(RTLD_DEFAULT, "_ZTVN10__cxxabiv121__vmi_class_type_infoE")) + 16};
     std::unordered_map<uint64_t, uint64_t> made;
@@ -376,9 +388,10 @@ static bool ready() {
     if (!pieces::start(true)) { fprintf(stderr, "the library is not whole\n"); return false; }
     return true;
 }
-static void bindAll() {
+static void bindAll(size_t from = 0) {
+    const std::vector<Image *> images(::images.begin() + from, ::images.end());
     for (auto *i : images) { const double t = now(); bind(i); const double u = now(); prepare(i); fprintf(stderr, "%s at %p: imports %.1f ms, cells %.1f ms\n", i->name.c_str(), i->base, (u - t) * 1000, (now() - u) * 1000); }
-    finish();
+    finish(from);
 }
 #ifdef PIECES_APP
 // For the app (ValveLoad.m): its libraries in the order in which they start, then what they export
@@ -391,11 +404,37 @@ extern "C" bool valve_pieces_load(const char *const *paths, int count, char **ar
     fprintf(stderr, "pieces: %llu words, %llu go the slower way\n", c.code, c.chains);
     return true;
 }
+// Later: others that find each other before those, with names of the app's
+extern "C" bool valve_pieces_more(const char *const *paths, const char *const *as, int count, char **env) {
+    static int group;
+    const size_t from = images.size();
+    group++;
+    for (int i = 0; i < count; i++) map(paths[i], as[i], group);
+    bindAll(from);
+    char *args[] = {const_cast<char *>("steam_osx"), nullptr};
+    for (size_t i = from; i < images.size(); i++) initialise(images[i], 1, args, env);
+    return true;
+}
+static Image *called(const char *library) {
+    for (auto *i : images) if (i->as == library) return i;
+    return imageNamed(library);
+}
+extern "C" void *valve_pieces_entry(const char *program) { Image *i = called(program); return i && i->entry ? reinterpret_cast<void *>(way(uint64_t(i->base) + i->entry)) : nullptr; }
+extern "C" void *valve_pieces_segment(const char *library, const char *segment, unsigned long *size) {
+    uint64_t low = ~0ull, high = 0;
+    Image *i = called(library);
+    if (i) for (auto &s : i->sections) if (s.segment == segment) low = std::min(low, s.at), high = std::max(high, s.at + s.size);
+    *size = high ? high - low : 0;
+    return high ? i->base + low : nullptr;
+}
 extern "C" void *valve_pieces_at(const char *library, uint64_t offset) {
     Image *i = imageNamed(library);
     return i ? reinterpret_cast<void *>(way(uint64_t(i->base) + offset)) : nullptr;
 }
-extern "C" void *valve_pieces_symbol(const char *library, const char *name) { return reinterpret_cast<void *>(valve_symbol(library, (std::string("_") + name).c_str())); }
+extern "C" void *valve_pieces_symbol(const char *library, const char *name) {
+    Image *i = called(library);
+    return i ? reinterpret_cast<void *>(way(exported(i, (std::string("_") + name).c_str()), i->group ? kObject : 0)) : nullptr;
+}
 #define main valve_main
 extern "C"
 #endif

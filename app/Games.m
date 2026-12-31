@@ -324,7 +324,7 @@ static NSString *windows_path(NSString *path, NSString *library) {
     return [in ? @"C:\\Program Files (x86)\\Steam" : @"Z:" stringByAppendingString:[in ? [path substringFromIndex:library.length] : path stringByReplacingOccurrencesOfString:@"/" withString:@"\\"]];
 }
 // A game's own Steam library (ValveLoad.m). On a Mac it is in the game's process and reaches Steam through shared memory; so it does here.
-extern void *valve_load(const char *name);
+extern void *valve_load(const char *name), *valve_symbol(const char *library, const char *name), *valve_segment(const char *library, const char *segment, unsigned long *size);
 static void *(*create_interface)(const char *version, int *error);
 static void *steamclient;
 // Steam's library reads the numbers of its game and of its process once, when it is loaded. That is before there is a game, so it gets two numbers that
@@ -338,9 +338,11 @@ static void find_numbers(const char *library, const char *bundled) {
         const char *name = strrchr(_dyld_get_image_name(i), '/');
         if (name && !strcmp(name + 1, shell_signed() ? bundled : library) && strstr(_dyld_get_image_name(i), shell_signed() ? "/Frameworks/" : "/clones/Game/")) h = (void *)_dyld_get_image_header(i);
     }
-    for (int s = 0; h && s < 2; s++) {
+    for (int s = 0; s < 2; s++) {
         unsigned long size = 0;
-        uint32_t *p = (void *)getsegmentdata(h, s ? "__DATA_DIRTY" : "__DATA", &size);
+        const char *segment = s ? "__DATA_DIRTY" : "__DATA";
+        uint32_t *p = valve_segment(bundled, segment, &size);
+        if (!p && h) p = (void *)getsegmentdata(h, segment, &size);
         for (unsigned long n = 0; p && n < size / 4; n++) {
             if (p[n] == app_number.stand_in && app_number.count < 16) app_number.at[app_number.count++] = p + n;
             if (p[n] == process_number.stand_in && process_number.count < 16) process_number.at[process_number.count++] = p + n;
@@ -352,7 +354,7 @@ static void load_steam(void) {
     snprintf(text, sizeof text, "%u", app_number.stand_in);
     setenv("SteamAppId", text, 1);
     loading = true;
-    if ((steamclient = valve_load("gameclient.dylib"))) create_interface = dlsym(steamclient, "CreateInterface");
+    if ((steamclient = valve_load("gameclient.dylib"))) create_interface = valve_symbol("gameclient.dylib", "CreateInterface");
     loading = false;
     unsetenv("SteamAppId");
     find_numbers("steamclient.dylib", "gameclient.dylib");

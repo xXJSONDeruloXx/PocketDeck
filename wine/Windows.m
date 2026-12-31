@@ -64,7 +64,9 @@ void *steam_dlopen(const char *path, int mode) { return steam; }
 static bool known(const char *version) { return true; }
 static void missing(int pipe, const char *version) { note("game: Steam has no %s", version); }
 void *steam_dlsym(void *handle, const char *name) {
-    void *f = dlsym(handle, name);
+    static void *(*symbol)(const char *, const char *);  // ValveLoad.m
+    if (!symbol) symbol = dlsym(RTLD_DEFAULT, "valve_symbol");
+    void *f = symbol ? symbol("gameclient.dylib", name) : dlsym(handle, name);
     if (f) return f;
     if (!strcmp(name, "Steam_IsKnownInterface")) return known;  // the Mac's library lacks these two
     return !strcmp(name, "Steam_NotifyMissingInterface") ? missing : NULL;

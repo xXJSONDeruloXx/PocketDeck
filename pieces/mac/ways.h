@@ -12,18 +12,20 @@ extern "C" {
 extern uint8_t valve_ways[], valve_gates[];
 extern uint64_t valve_targets[32768];
 uint64_t valve_gate(uint64_t n, uint64_t *x);
+void valve_returned(uint64_t x0);
 }
 
-static uint64_t way(uint64_t at) {
+constexpr uint64_t kObject = 1ull << 63; // valve_returned is to see what the function returns
+static uint64_t way(uint64_t at, uint64_t kind = 0) {
     if (!pieces::contains(at)) return at;
     static std::mutex lock;
     static std::unordered_map<uint64_t, uint32_t> have;
     static uint32_t count;
     std::lock_guard g(lock);
-    auto [it, fresh] = have.try_emplace(at, count);
+    auto [it, fresh] = have.try_emplace(at | kind, count);
     if (fresh) {
         if (count == 32768) { fprintf(stderr, "no more ways in\n"); abort(); }
-        valve_targets[count++] = at;
+        valve_targets[count++] = at | kind;
     }
     return uint64_t(valve_ways) + it->second * 8;
 }
@@ -110,6 +112,28 @@ static void watch(uint64_t n, const uint64_t *x) {
         if (codeAt(x[i])) g.told |= 1 << i, fprintf(stderr, "UNTURNED %s x%u\n", g.name, i);
         else if (readable(x[i])) for (unsigned k = 0; k < 6; k++) if (const uint64_t at = x[i] + 8 * k; readable(at) && codeAt(*reinterpret_cast<uint64_t *>(at))) { g.told |= 1 << i; fprintf(stderr, "HOLDS %s x%u+%u\n", g.name, i, k * 8); break; }
     }
+}
+
+// What the app and a game get from CreateInterface is an object, whose virtual functions they call themselves. It gets a table of ways in, and so does
+// each object that one of those functions returns. The program's own calls go through that table as well.
+void valve_returned(uint64_t at) {
+    if (!readable(at)) return;
+    auto *const object = reinterpret_cast<uint64_t *>(at);
+    const uint64_t table = *object;
+    if (!pieces::contains(table) || table & 7 || codeAt(table) || !codeAt(*reinterpret_cast<uint64_t *>(table))) return;
+    static std::mutex lock;
+    static std::unordered_map<uint64_t, uint64_t *> made;
+    std::lock_guard g(lock);
+    uint64_t *&own = made[table];
+    if (!own) {
+        const auto *from = reinterpret_cast<uint64_t *>(table);
+        size_t n = 0;
+        while (n < 4096 && codeAt(from[n])) n++;
+        own = static_cast<uint64_t *>(malloc((n + 2) * 8)) + 2;
+        own[-2] = from[-2], own[-1] = from[-1];
+        for (size_t i = 0; i < n; i++) own[i] = way(from[i], kObject);
+    }
+    *object = uint64_t(own);
 }
 
 uint64_t valve_gate(uint64_t n, uint64_t *x) {

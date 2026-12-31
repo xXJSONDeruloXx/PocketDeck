@@ -215,7 +215,7 @@ static struct { const char *path, *as; int kind; uint8_t *part; size_t size; boo
     {"bins_osx/ipcserver", NULL, SERVES},
     {"Game/libtier0_s.dylib", "libgtier0.dylib", GAME_CLONE}, {"Game/libvstdlib_s.dylib", "libgvstdlib.dylib", GAME_CLONE},
     {"Game/steamclient.dylib", "gameclient.dylib", GAME_CLONE}};
-enum { FILES = sizeof files / sizeof *files };
+enum { FILES = sizeof files / sizeof *files, HELPER_FILE = 14 };
 static NSString *root, *clones;
 static bool bundled;
 
@@ -309,10 +309,32 @@ const char *valve_ready(const char *name) {
 // Without the unlock and without Valve's code being signed: its libraries run from pieces (pieces/mac). Only the web helper's part is still loaded by dyld.
 extern bool valve_pieces_load(const char *const *, int, char **, char **) __attribute__((weak));
 extern void *valve_pieces_symbol(const char *, const char *) __attribute__((weak));
+extern bool valve_pieces_more(const char *const *, const char *const *, int, char **) __attribute__((weak));
+extern void *valve_pieces_entry(const char *) __attribute__((weak)), *valve_pieces_segment(const char *, const char *, unsigned long *) __attribute__((weak));
 static bool in_pieces;
+static NSString *packages;
+// Those of one group, such as a game's own Steam library, on their first use
+static bool load_pieces(int i) {
+    extern char **environ;
+    static bool done[FILES];
+    if (done[i]) return true;
+    const char *paths[FILES], *as[FILES];
+    int n = 0;
+    for (int k = 0; k < FILES; k++) {
+        if (group(k) != group(i)) continue;
+        const char *path = files[k].path;  // a clone is the client's own file
+        for (int j = 0; cloned(k) && j < FILES; j++) if (files[j].kind == STEAM && !strcmp(leaf(files[j].path), leaf(path))) path = files[j].path;
+        done[k] = true;
+        paths[n] = strdup([packages stringByAppendingPathComponent:@(path)].fileSystemRepresentation); as[n++] = loaded_as(k);
+    }
+    for_game = files[i].kind == GAME_CLONE;
+    bool good = valve_pieces_more(paths, as, n, environ);
+    for_game = false;
+    return good;
+}
 bool valve_pieces(void) {
     extern char **environ;
-    NSString *packages = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"valve/1797911173"];
+    packages = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"valve/1797911173"];
     NSString *text = [NSString stringWithContentsOfFile:[packages.stringByDeletingLastPathComponent.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"pieces-steam.txt"] encoding:NSUTF8StringEncoding error:nil];
     for (NSString *s in [text componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]) if ([s containsString:@"="]) putenv(strdup(s.UTF8String));
     const char *paths[FILES];
@@ -323,10 +345,13 @@ bool valve_pieces(void) {
 void *valve_load(const char *name);
 // What one of Valve's libraries exports, whichever way it was loaded
 void *valve_symbol(const char *library, const char *name) {
-    if (in_pieces && strcmp(library, "gameclient.dylib")) return valve_pieces_symbol(library, name);
-    void *lib = valve_load(library);
+    void *lib = in_pieces && !strcmp(library, "gameclient.dylib") ? valve_load(library) : NULL;
+    if (in_pieces) return valve_pieces_symbol(library, name);
+    lib = valve_load(library);
     return lib ? dlsym(lib, name) : NULL;
 }
+// A part of its data
+void *valve_segment(const char *library, const char *segment, unsigned long *size) { return in_pieces ? valve_pieces_segment(library, segment, size) : NULL; }
 // The same for a function that has no name, by its place in the library
 extern void *valve_pieces_at(const char *, uint64_t) __attribute__((weak));
 void *valve_at(const char *library, uint64_t offset) {
@@ -336,7 +361,7 @@ void *valve_at(const char *library, uint64_t offset) {
     return f && dladdr(f, &i) ? (char *)i.dli_fbase + offset : NULL;
 }
 void *valve_load(const char *name) {
-    if (in_pieces) for (int i = 0; i < FILES; i++) if (files[i].kind == STEAM && !strcmp(leaf(files[i].path), name)) return &files[i];
+    if (in_pieces) for (int i = 0; i < FILES; i++) if (group(i) != group(HELPER_FILE) && !strcmp(loaded_as(i), name)) return files[i].kind == STEAM || load_pieces(i) ? &files[i] : NULL;
     CFTimeInterval began = CFAbsoluteTimeGetCurrent();
     const char *path = valve_ready(name);
     void *h = path ? dlopen(path, RTLD_NOW | RTLD_GLOBAL) : NULL;
@@ -351,6 +376,7 @@ void valve_load_rest(void) {
 int (*valve_program(const char *name))(int, char **) {
     extern uint32_t _dyld_image_count(void); extern const char *_dyld_get_image_name(uint32_t); extern const struct mach_header *_dyld_get_image_header(uint32_t);
     if (!valve_load(name)) return NULL;
+    if (in_pieces && valve_pieces_entry(name)) return valve_pieces_entry(name);
     for (uint32_t i = 0; i < _dyld_image_count(); i++) {
         if (bundled ? strcmp(_dyld_get_image_name(i), valve_ready(name)) : strcmp(leaf(_dyld_get_image_name(i)), name)) continue;
         const struct mach_header_64 *h = (void *)_dyld_get_image_header(i);
