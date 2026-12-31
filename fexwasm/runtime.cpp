@@ -75,6 +75,8 @@ bool Runtime::fault(uint32_t address) {
     if (unit >= kGuestUnits) return false;
     Guard<Native> g(sync);
     if (sync.state[unit] != Native::Known) return false;
+    // Reserve the faulting page before speculation can take the last slot.
+    if (!sync.touchLocked(unit)) return false;
     // A fault takes as long as comparing 60 units. One that follows another is probably a long copy: open more each time.
     auto *s = std::find_if(std::begin(sync.streams), std::end(sync.streams), [&](auto &x) { return x.units && x.next == unit; });
     if (s == std::end(sync.streams)) {
@@ -83,7 +85,7 @@ bool Runtime::fault(uint32_t address) {
     } else s->units = std::min(s->units * 2, 64u);
     s->next = unit + s->units;
     for (uint32_t u = unit + 1; u < s->next && u < kGuestUnits; u++) if (sync.state[u] == Native::Known && !sync.slotOf[u] && !sync.touchLocked(u)) break;
-    return sync.touchLocked(unit);
+    return true;
 }
 void Runtime::access(uint32_t unit, bool readable) {
     Guard<Native> g(sync);
