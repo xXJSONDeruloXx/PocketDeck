@@ -208,8 +208,15 @@
     for (const v of views.values()) {
       if (!v.shown || !v.bounds) continue;
       const [x, y, w, h] = v.bounds, frame = browsers.get(v.browser)?.frame, d = frame?.contentDocument;
-      const same = (e) => { const r = e.getBoundingClientRect(); return Math.abs(r.x - x) + Math.abs(r.y - y) + Math.abs(r.width - w) + Math.abs(r.height - h) < 2; };
-      const known = new Map();
+      // A box can occur at all 240 points. Cache only for this synchronous scan.
+      const known = new Map(), matches = new Map();
+      const same = (e) => {
+        if (!matches.has(e)) {
+          const r = e.getBoundingClientRect();
+          matches.set(e, Math.abs(r.x - x) + Math.abs(r.y - y) + Math.abs(r.width - w) + Math.abs(r.height - h) < 2);
+        }
+        return matches.get(e);
+      };
       const empty = (e) => {
         if (known.has(e)) return known.get(e);
         const c = d.defaultView.getComputedStyle(e);
