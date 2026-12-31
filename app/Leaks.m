@@ -80,6 +80,21 @@ static NSString *waiting(thread_t thread) { // where a thread that does not run 
     }
     return said;
 }
+// The Windows file that an address of a game's own code is in, and the place in it
+static NSString *guest_place(uint64_t rip) {
+    for (uint64_t at = rip & ~0xffffull, end = at - (256 << 20); at > end && at > 0x10000; at -= 0x10000) {
+        uint16_t mz; uint32_t pe, size, dir[2], debug[7];
+        if (!peek(at, &mz, 2)) return @"made at run time";
+        if (mz != 0x5a4d || !peek(at + 0x3c, &pe, 4) || pe > 0x1000 || !peek(at + pe + 0x50, &size, 4)) continue;
+        if (rip - at >= size) return @"made at run time";
+        uint16_t kind = 0; char name[260] = "";
+        peek(at + pe + 0x18, &kind, 2);
+        if (peek(at + pe + (kind == 0x20b ? 0xb8 : 0xa8), dir, 8) && dir[0] && peek(at + dir[0], debug, 28) && peek(at + debug[5] + 24, name, 200)) name[199] = 0;
+        char *last = strrchr(name, '\\'); if (!last) last = strrchr(name, '/');
+        return [NSString stringWithFormat:@"%s+%llx", last ? last + 1 : name[0] ? name : "?", rip - at];
+    }
+    return @"made at run time";
+}
 void sample_threads(void) {
     enum { MOST = 6, SAMPLES = 8000, PROCESSES = 8 };
     Pieces with[PROCESSES]; int processes = 0;
@@ -104,6 +119,7 @@ void sample_threads(void) {
     NSMutableArray<NSCountedSet *> *seen = [NSMutableArray new];
     for (int k = 0; k < count; k++) [seen addObject:[NSCountedSet new]];
     NSMutableSet<NSNumber *> *lines = [NSMutableSet new];
+    NSCountedSet<NSNumber *> *guest = [NSCountedSet new];
     for (int s = 0; s < SAMPLES; s++) {
         for (int k = 0; k < count; k++) @autoreleasepool {
             arm_thread_state64_t a; mach_msg_type_number_t an = ARM_THREAD_STATE64_COUNT;
@@ -125,6 +141,8 @@ void sample_threads(void) {
                 uint32_t word = 0;
                 if (chain) peek(code, &word, 4);
                 [lines addObject:@(code & ~63ull)];
+                uint64_t header, rip; uint32_t tail;  // what FEX notes at a block's start
+                if (!k && peek(a.__x[28], &header, 8) && peek(header, &tail, 4) && peek(header + tail + 8, &rip, 8)) [guest addObject:@(rip)];
                 what = chain ? [NSString stringWithFormat:@"chain %08x %llx %llx", word, code, pc - p->kinds] : [NSString stringWithFormat:@"piece %llx %llx", code, pc - p->first];
             }
             if (!what) { char w[300], v[300]; where(w, sizeof w, (void *)pc); where(v, sizeof v, (void *)lr); what = [NSString stringWithFormat:@"native %.120s < %.120s", w, v]; }
@@ -140,6 +158,7 @@ void sample_threads(void) {
         [said appendFormat:@"thread %u %d%% %s\n", busy[k], usage[k] * 100 / TH_USAGE_SCALE, e.pth_name];
         for (NSString *what in seen[k]) [said appendFormat:@"%lu %@\n", (unsigned long)[seen[k] countForObject:what], what];
     }
+    for (NSNumber *g in guest) [said appendFormat:@"guest %lu %llx %@\n", (unsigned long)[guest countForObject:g], g.unsignedLongLongValue, guest_place(g.unsignedLongLongValue)];
     for (NSNumber *l in lines) {
         uint32_t w[16];
         if (!peek(l.unsignedLongLongValue, w, 64)) continue;
