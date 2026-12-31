@@ -244,8 +244,19 @@ static VkResult make_instance(int driver, const VkInstanceCreateInfo *info, cons
     return VK_ERROR_INITIALIZATION_FAILED;
 }
 static VkResult present(int driver, VkQueue queue, const VkPresentInfoKHR *info) {
-    pictures++; gamescope_shown();
-    return present_of[driver](queue, info);
+    VkResult r = present_of[driver](queue, info);
+    bool accepted = r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR;
+    // A rejected swapchain may share the call with one that did present.
+    bool rejected = r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_ERROR_SURFACE_LOST_KHR || r == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT;
+#ifdef VK_EXT_present_timing
+    rejected |= r == VK_ERROR_PRESENT_TIMING_QUEUE_FULL_EXT;
+#endif
+    if (rejected && info->swapchainCount > 1 && info->pResults) {
+        for (uint32_t i = 0; i < info->swapchainCount && !accepted; i++)
+            accepted = info->pResults[i] == VK_SUCCESS || info->pResults[i] == VK_SUBOPTIMAL_KHR;
+    }
+    if (accepted) { pictures++; gamescope_shown(); }
+    return r;
 }
 #define PER_DRIVER(D) \
     static VkResult VKAPI_CALL present_##D(VkQueue queue, const VkPresentInfoKHR *info) { return present(D, queue, info); } \
