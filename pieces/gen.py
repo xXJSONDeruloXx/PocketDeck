@@ -280,7 +280,7 @@ def main():
     most = int(sys.argv[2])
     out = ["#ifdef __APPLE__", "#define SYM(x) _##x@PAGE", "#define OFF(x) _##x@PAGEOFF", "#define NAME(x) _##x", "#define DATA .section __TEXT,__const", "#else",
            "#define SYM(x) x", "#define OFF(x) :lo12:x", "#define NAME(x) x", "#ifdef _WIN32", "#define DATA .section .rdata", "#else", "#define DATA .section .rodata", "#endif", "#endif",
-           "#define ARENA_BITS 27", ".text"]
+           "#define ARENA_BITS %d" % (27 if any(a.startswith("mac=") for a in sys.argv) else 28), ".text"]
     tables = []
     for arg in sys.argv[4 if IOS else 3:]:
         bits, files = arg.split("=")

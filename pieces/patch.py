@@ -101,6 +101,8 @@ edit(core + "ArchHelpers/Arm64Emitter.cpp", [
 edit(core + "CPUBackend.cpp", [
     ("\n    Ptr = static_cast<uint8_t*>(FEXCore::Allocator::VirtualAlloc(Size, true));\n", "\n    Ptr = static_cast<uint8_t*>(pieces::active() ? pieces::allocate(Size) : FEXCore::Allocator::VirtualAlloc(Size, true));\n", 1),
     ("      Ptr = static_cast<uint8_t*>(FEXCore::Allocator::VirtualAlloc(Size, true));\n", "      Ptr = static_cast<uint8_t*>(pieces::active() ? pieces::allocate(Size) : FEXCore::Allocator::VirtualAlloc(Size, true));\n", 1),
+    ("AllocateNew(INITIAL_CODE_SIZE);", "AllocateNew(pieces::active() ? pieces::kBuffer : INITIAL_CODE_SIZE);", 2),
+    ("return AllocateNew(NewCodeBufferSize);", "return AllocateNew(pieces::active() ? pieces::kBuffer : NewCodeBufferSize);", 1),
     ("    FEXCore::Allocator::VirtualFree(Ptr, AllocatedSize);\n", "    pieces::active() ? pieces::release(Ptr, AllocatedSize) : (void)FEXCore::Allocator::VirtualFree(Ptr, AllocatedSize);\n", 1),
 ], True)
 edit(core + "Dispatcher/Dispatcher.cpp", [

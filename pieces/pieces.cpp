@@ -52,7 +52,11 @@ void pieces_other(void *cell);
 
 namespace pieces {
 struct Cell { const void *piece; uint64_t number; };
+#ifdef PIECES_MAC
 constexpr unsigned kArenaBits = 27; // ARENA_BITS in gen.py
+#else
+constexpr unsigned kArenaBits = 28;
+#endif
 constexpr uint64_t kArena = 1ull << kArenaBits;
 constexpr unsigned kLongest = 6;
 constexpr uint64_t kPage = 4096;
