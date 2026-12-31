@@ -50,6 +50,7 @@ static void *resolve(void *h,const char *name) { return mode==5 ? NULL : (void *
 #define dlsym resolve
 static bool load(void){return mode!=4;}
 static NSString *windows_documents(void){return @"synthetic";}
+static NSString *shell_folder(NSString *name) { return name; }
 static NSString *put_together(NSString *s){abort();}
 static bool make_prefix(NSString *p,NSString *s,NSString *library){abort();}
 static void link_proton(NSString *p,NSString *s){abort();}
