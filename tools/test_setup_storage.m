@@ -2,6 +2,7 @@
 // Simulator only. No real application directories, connections, pairing or Steam.
 #import <UIKit/UIKit.h>
 #include <arpa/inet.h>
+#include "../app/Name.h"
 #include <unistd.h>
 #include <poll.h>
 #include <errno.h>

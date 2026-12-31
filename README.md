@@ -111,7 +111,7 @@ bash wine/make.sh setup headers libs server ntdll win32u dlls llvm dxmt mesa vul
 bash wine/make.sh pack
 ```
 
-A personal build can also start Steam and some 32-bit Windows games without the unlock. That is highly experimental, see
+The App Store build runs Steam and Windows games without any unlock, see [The App Store build](docs/appstore.md). An older way for personal builds is in
 [Steam without a JIT unlock](docs/signed-steam.md).
 
 ## Working on it
