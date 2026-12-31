@@ -14,6 +14,7 @@ extern void *valve_at(const char *library, uint64_t offset);  // ValveLoad.m
 extern NSString *steam_page_script(void);                     // CefHost.m
 extern bool steam_page_said(const char *text, size_t n);
 extern void steam_page_seen(void);
+extern void menu_pad_start(void), menu_pad_analog(bool on);   // MenuPad.m
 static int (*Zonnect)(int fd, const struct sockaddr *a, socklen_t n);  // MacIpc.m, in a library that comes later
 
 // Steam's side of the streams
@@ -117,6 +118,7 @@ static void *serve(void *unused) {
         pthread_attr_t a;
         pthread_attr_init(&a); pthread_attr_setstacksize(&a, 4 << 20);
         pthread_create(&t, &a, read_loop, i);
+        if (!n) menu_pad_start();
     }
 }
 
@@ -252,6 +254,7 @@ static bool all_out(int fd, const void *from, size_t n) {
     if (b[@"log"]) probe_log("page: %s", [b[@"log"] description].UTF8String);
     else if (b[@"said"]) { const char *s = [b[@"said"] description].UTF8String; steam_page_said(s, strlen(s)); }
     else if (b[@"seen"]) steam_page_seen();
+    else if (b[@"analog"]) menu_pad_analog([b[@"analog"] boolValue]);
     else if (b[@"ready"]) { probe_log("web: page ready"); page_ready = true; deliver(); }
     else if (b[@"routes"]) {
         base = b[@"base"]; routes = b[@"routes"];
@@ -352,6 +355,8 @@ void web_host_type(int code, const char *name, const char *text) {
 void web_host_over(bool on) { call(@"__over", @[@(on)]); }
 // Main thread: what night mode leaves of red, green and blue, or nothing
 void web_host_night(NSArray *colour) { call(@"__night", @[colour ?: NSNull.null]); }
+// Any thread: a controller, one of its actions, whether that is pressed, and for a stick where it is
+void web_host_pad(NSArray *message) { call(@"__controller", message); }
 // Any thread: runs a script in Steam's own page
 void web_host_run(const char *script) {
     call(@"__run", @[@(script)]);

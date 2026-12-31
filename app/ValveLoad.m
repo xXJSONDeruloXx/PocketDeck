@@ -349,6 +349,9 @@ void *valve_symbol(const char *library, const char *name) {
     lib = valve_load(library);
     return lib ? dlsym(lib, name) : NULL;
 }
+// The same for a function in the table of an object of Steam's
+extern void *valve_pieces_function(void *) __attribute__((weak));
+void *valve_function(void *f) { return in_pieces ? valve_pieces_function(f) : f; }
 // A part of its data
 void *valve_segment(const char *library, const char *segment, unsigned long *size) { return in_pieces ? valve_pieces_segment(library, segment, size) : NULL; }
 // The same for a function that has no name, by its place in the library

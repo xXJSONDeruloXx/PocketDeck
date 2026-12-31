@@ -435,6 +435,8 @@ extern "C" void *valve_pieces_at(const char *library, uint64_t offset) {
     Image *i = imageNamed(library);
     return i ? reinterpret_cast<void *>(way(uint64_t(i->base) + offset)) : nullptr;
 }
+// A function that one of the client's objects points to, as something the app can call
+extern "C" void *valve_pieces_function(void *f) { return reinterpret_cast<void *>(way(uint64_t(f))); }
 extern "C" void *valve_pieces_symbol(const char *library, const char *name) {
     Image *i = called(library);
     return i ? reinterpret_cast<void *>(way(exported(i, (std::string("_") + name).c_str()), i->group ? kObject : 0)) : nullptr;

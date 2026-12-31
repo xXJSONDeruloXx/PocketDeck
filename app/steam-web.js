@@ -122,9 +122,19 @@
     Window.ShowWindow Window.ToggleFullScreen Window.ToggleMaximize _internal.BInGpuFallbackMode _internal.GetBrowserProcessDetails
     _internal.GetDisplayScaleFactors _internal.IsDebuggingEnabled _internal.RequestDisableGpu _internal.SetDevMode
     _internal.SetForceDeviceScaleFactor _internal.SetRightToLeftMode`.split(/\s+/);
+  // The controller, from MenuPad.m
+  const buttons = new Set(), sticks = new Set();
+  let analog = 0;
+  const listener = (all, browser, f) => { const l = { browser, f }; all.add(l); return { unregister() { all.delete(l); } }; };
+  window.__controller = (...message) => {
+    for (const l of [...(message.length > 3 ? sticks : buttons)]) try { l.f(...message); } catch (e) { problem('controller: ' + (e.stack || e)); }
+  };
   const absorb = () => new Proxy({}, { get: (t, k) => (k === 'then' || typeof k === 'symbol' ? undefined : (t[k] ??= () => undefined)) });
   const local = {
     'Browser.GetBrowserID': (b) => b,
+    'Input.RegisterForControllerInputMessages': (b, f) => listener(buttons, b, f),
+    'Input.RegisterForControllerAnalogInputMessages': (b, f) => listener(sticks, b, f),
+    'Input.EnableControllerAnalogInputMessages': (b, on) => { analog += on ? 1 : -1; native({ analog: analog > 0 }); },
     'Browser.GetSteamBrowserID': (b) => b,
     'BrowserView.Create': () => absorb(),
     'BrowserView.CreatePopup': () => ({ strCreateURL: 'about:blank', browserView: absorb() }),
@@ -289,6 +299,7 @@
     const b = browsers.get(id);
     if (!b) return;
     browsers.delete(id);
+    for (const all of [buttons, sticks]) for (const l of all) if (l.browser === id) all.delete(l);
     b.frame.contentWindow?.dispatchEvent(new Event('beforeunload'));
     b.frame.contentWindow?.dispatchEvent(new Event('unload'));
     b.frame.remove();
@@ -381,8 +392,20 @@
     for (const t of ['keydown', 'keypress', 'keyup', 'beforeinput'])
       w.addEventListener(t, (e) => { if (e.isTrusted && !typed.has(w)) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
     w.addEventListener('focusin', (e) => { if (e.target.matches?.('input, textarea, [contenteditable]')) e.target.inputMode = 'none'; }, true);
+    // iOS keeps a tap on a text field for its own editing, and the page gets no click.
+    let from;
+    w.addEventListener('touchstart', (e) => { from = e.touches.length === 1 ? e.touches[0] : null; }, { capture: true, passive: true });
+    w.addEventListener('touchend', (e) => {
+      const f = e.target, to = e.changedTouches[0];
+      if (!from || e.touches.length || !edits(f, w) || Math.hypot(to.clientX - from.clientX, to.clientY - from.clientY) > 12) return;
+      e.preventDefault();
+      const tell = (type) => f.dispatchEvent(new w.MouseEvent(type, { bubbles: true, cancelable: true, composed: true, view: w, clientX: to.clientX, clientY: to.clientY, detail: 1 }));
+      if (tell('mousedown')) f.focus();
+      tell('mouseup');
+      tell('click');
+    }, { capture: true, passive: false });
   };
-  const edits = (e, w) => e instanceof w.HTMLTextAreaElement || (e instanceof w.HTMLInputElement && e.selectionStart !== null) || e.isContentEditable;
+  const edits =(e, w) => e instanceof w.HTMLTextAreaElement || (e instanceof w.HTMLInputElement && e.selectionStart !== null) || e.isContentEditable;
   // A key by Windows' number and its name, or a text, for the window in front
   window.__type = (code, key, text) => {
     const front = [...browsers.values()].filter((b) => b.frame.isConnected && b.frame.style.visibility !== 'hidden').sort((a, b) => b.frame.style.zIndex - a.frame.style.zIndex)[0];
