@@ -104,43 +104,46 @@ int fexwasm_in_place_only(void) { return fexwasm_plain(); }
 
 /* The libraries with the code of the prepared files, see signed.py. The mark tells which one a file belongs to. The system loads them, as the App Store
    encrypts what is in the files. */
+extern uint32_t _dyld_image_count(void);
+extern const char *_dyld_get_image_name( uint32_t );
+extern const struct mach_header *_dyld_get_image_header( uint32_t );
+static struct { const char *code; unsigned int mark; } fexwasm_libs[4];
+static int fexwasm_lib_count;
+/* Called by Windows.m before a program starts, so that the system never loads a library inside one of Wine's locks. */
+void fexwasm_load_code(void)
+{
+    const char *path = getenv( "WINE_SIGNED_CODE" );
+    char name[1024], file[1024], loaded[1024];
+    unsigned int n;
+
+    if (fexwasm_lib_count) return;
+    for (; path && *path && fexwasm_lib_count < 4; path += strcspn( path, ":" ), path += *path == ':')
+    {
+        snprintf( name, sizeof name, "%.*s", (int)strcspn( path, ":" ), path );
+        if (!realpath( name, file )) continue;
+        if (!dlopen( file, RTLD_LAZY | RTLD_LOCAL ))
+        {
+            dprintf( 2, "fexwasm: %s not loaded: %s\\n", name, dlerror() );
+            continue;
+        }
+        for (n = _dyld_image_count(); n--;)
+        {
+            const char *image = _dyld_get_image_name( n );
+
+            if (!image || !realpath( image, loaded ) || strcmp( file, loaded )) continue;
+            fexwasm_libs[fexwasm_lib_count].code = (const char *)_dyld_get_image_header( n );
+            fexwasm_libs[fexwasm_lib_count].mark = *(const unsigned int *)(fexwasm_libs[fexwasm_lib_count].code + 0x3ffc);
+            fexwasm_lib_count++;
+            break;
+        }
+    }
+    dprintf( 2, "fexwasm: %d libraries of signed code\\n", fexwasm_lib_count );
+}
 static const char *fexwasm_code( unsigned int mark )
 {
-    static struct { const char *code; unsigned int mark; } libs[4];
-    static int count = -1;
     int i;
 
-    if (count < 0)
-    {
-        const char *path = getenv( "WINE_SIGNED_CODE" );
-        char name[1024];
-
-        for (count = 0; path && *path && count < 4; path += strcspn( path, ":" ), path += *path == ':')
-        {
-            char file[1024], loaded[1024];
-            unsigned int n;
-
-            snprintf( name, sizeof name, "%.*s", (int)strcspn( path, ":" ), path );
-            if (!realpath( name, file )) continue;
-            if (!dlopen( file, RTLD_LAZY | RTLD_LOCAL ))
-            {
-                dprintf( 2, "fexwasm: %s not loaded: %s\\n", name, dlerror() );
-                continue;
-            }
-            for (n = _dyld_image_count(); n--;)
-            {
-                const char *image = _dyld_get_image_name( n );
-
-                if (!image || !realpath( image, loaded ) || strcmp( file, loaded )) continue;
-                libs[count].code = (const char *)_dyld_get_image_header( n );
-                libs[count].mark = *(const unsigned int *)(libs[count].code + 0x3ffc);
-                count++;
-                break;
-            }
-        }
-        dprintf( 2, "fexwasm: %d libraries of signed code\\n", count );
-    }
-    for (i = 0; i < count; i++) if (libs[i].mark == mark) return libs[i].code;
+    for (i = 0; i < fexwasm_lib_count; i++) if (fexwasm_libs[i].mark == mark) return fexwasm_libs[i].code;
     return NULL;
 }
 
@@ -581,7 +584,8 @@ def app():
         ("static void code_pool_empty(void) {\n", "static void code_pool_empty(void) {\n"
          "    if (run == writable) { mmap(run, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE | MAP_FIXED, -1, 0); return; }\n"),
         ("    setenv(\"MADEIRA_EXE\", program, 1);\n", "    setenv(\"MADEIRA_EXE\", program, 1);\n"
-         "    setenv(\"WINE_SIGNED_CODE\", [NSString stringWithFormat:@\"%@/aarch64-windows/code.dylib:%@/aarch64-windows/proton.dylib:%@/arm64ec-windows/code.dylib:%@/prepared/lib/wine/vkd3d-proton/aarch64-windows/code.dylib\", folder, folder, folder, folder].fileSystemRepresentation, 1);\n"),
+         "    setenv(\"WINE_SIGNED_CODE\", [NSString stringWithFormat:@\"%@/aarch64-windows/code.dylib:%@/aarch64-windows/proton.dylib:%@/arm64ec-windows/code.dylib:%@/prepared/lib/wine/vkd3d-proton/aarch64-windows/code.dylib\", folder, folder, folder, folder].fileSystemRepresentation, 1);\n"
+         "    extern void fexwasm_load_code(void);\n    fexwasm_load_code();\n"),
     ]:
         if t.count(old) != 1:
             raise SystemExit(f"Windows.m: found {t.count(old)} times: {old!r}")
