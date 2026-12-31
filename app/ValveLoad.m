@@ -27,6 +27,11 @@ static const char owned[] = " semget semctl semop sem_open sem_close sem_unlink 
     " AudioObjectAddPropertyListenerBlock AudioObjectRemovePropertyListenerBlock AudioDeviceCreateIOProcID AudioDeviceDestroyIOProcID AudioDeviceStart"
     " AudioDeviceStop AudioDeviceDuck AudioHardwareAddPropertyListener AudioHardwareRemovePropertyListener AudioHardwareCreateAggregateDevice"
     " AudioHardwareDestroyAggregateDevice AudioComponentFindNext AudioUnitSetProperty AudioUnitGetProperty AudioUnitInitialize AudioOutputUnitStart AudioOutputUnitStop Plat_IsSteamOS GetPlatformName _Z9V_stristrPKcS0_ ";
+#ifdef PUBLIC_ONLY
+static const char owned_messages[] = " objc_msgSend objc_msgSendSuper2 ";  // MacShim.m
+#else
+static const char owned_messages[] = "";
+#endif
 static const char owned_by_game[] = " getpid getenv ";  // a game's own instance also has its own process number and environment
 static bool for_game;
 static const char owned_by_browser[] = " free realloc malloc_size ";
@@ -40,7 +45,7 @@ static bool takes_name(const char *file, const char *name) {
 static bool is_owned(const char *file, const char *name) {
     char want[128];
     return snprintf(want, sizeof want, " %s ", name + 1) < (int)sizeof want &&
-        (strstr(owned, want) || (for_game && strstr(owned_by_game, want)) || (strstr(file, "Chromium") && strstr(owned_by_browser, want)));
+        (strstr(owned, want) || strstr(owned_messages, want) || (for_game && strstr(owned_by_game, want)) || (strstr(file, "Chromium") && strstr(owned_by_browser, want)));
 }
 
 // The name in this app of a system function that Valve's library `file` imports, if the app answers it
