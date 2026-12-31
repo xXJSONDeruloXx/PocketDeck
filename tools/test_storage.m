@@ -86,8 +86,11 @@ int main(int argc, char **argv) {
         game(@"20", @"Half", @"Half", 0);  // never installed completely
         put(S @"steamapps/common/Half/save-from-before", 2, INSTALLED + 9);
         put(S @"steamapps/downloading/20/part", 4, INSTALLED + 9);
-        game(@"30", @"Pair A", @"Pair", INSTALLED); game(@"31", @"Pair B", @"pair", INSTALLED);  // one folder for both
+        game(@"30", @"Pair A", @"Pair", INSTALLED); game(@"31", @"Pair B", @"Pair", INSTALLED);  // one folder for both
         put(S @"steamapps/common/Pair/data", 5, INSTALLED - 1);
+        game(@"32", @"Variant A", @"Mixed", INSTALLED); game(@"33", @"Variant B", @"mixed", INSTALLED);
+        put(S @"steamapps/common/Mixed/data", 1, INSTALLED);
+        listed(@"32", @[@"data"], 0); listed(@"33", @[@"data"], 0);
         listed(@"30", @[@"data"], 0); listed(@"31", @[@"data"], 0);
         game(@"40", @"Bad", @"..", INSTALLED); game(@"41", @"Bad", @"", INSTALLED); game(@"42", @"Bad", @"../../config", INSTALLED);
         game(@"50", @"Proton 11.0", @"Proton 11.0", INSTALLED);
@@ -135,6 +138,11 @@ int main(int argc, char **argv) {
         expect(is(S @"config/loginusers.vdf"), @"a link is not followed");
         delete(@"Half");
         expect(is(S @"steamapps/common/Half/save-from-before") && find(@"Rest of Half") && !is(S @"steamapps/downloading/20"), @"an unfinished download goes, older files stay");
+        delete(@"Variant A");
+        expect(is(S @"steamapps/common/Mixed/data"), @"keep data for another spelling of the folder");
+        bool same = is(S @"steamapps/common/mixed/data");
+        delete(@"Variant B");
+        expect(is(S @"steamapps/common/Mixed/data") != same, @"only remove listed files in the resolved folder");
         delete(@"Pair A");
         expect(is(S @"steamapps/common/Pair/data"), @"the other game keeps the folder");
         delete(@"Pair B");
