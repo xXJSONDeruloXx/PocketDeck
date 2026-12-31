@@ -164,14 +164,22 @@ def kinds(keys, key):
                 t = text(put(w, f, 31))
                 if t and re.search(r"\bw?sp\b", t[1]):
                     sp |= 1 << f
-        known[w, mask] = 1 | sp << 1 | sum(registers(w, f) << 5 + 3 * f for f in range(4) if mask >> f & 1)
+        fields = {f: registers(w, f) for f in range(4) if mask >> f & 1}
+        if None not in fields.values():
+            known[w, mask] = 1 | sp << 1 | sum(n << 5 + 3 * f for f, n in fields.items())
     return known
 
 
 def registers(w, field):
     """1 for vector registers, and twice how many more than one there are"""
-    s, t = (re.findall(r"[a-z0-9_#.-]+", text(put(w, field, r))[1]) for r in (24, 26))
+    # is_register can succeed for low registers even if this group cannot start at x24.
+    probes = [text(put(w, field, r)) for r in (24, 26)]
+    if None in probes:
+        return None
+    s, t = (re.findall(r"[a-z0-9_#.-]+", operands) for _, operands in probes)
     both = [x for x, y in zip(s, t) if x != y]
+    if not both:
+        return None
     return (both[0][0] not in "xw") | len(both) - 1 << 1
 
 
