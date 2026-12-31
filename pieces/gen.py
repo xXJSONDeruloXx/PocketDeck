@@ -16,6 +16,7 @@ import sys
 import numpy as np
 
 import kinds
+import long
 
 REGISTERS = {32: (29, 17), 64: (23, 24), "ec": (24, 17), "mac": (28, 17)}  # position, scratch; also in pieces.cpp and Arm64Emitter.cpp. ec: 64-bit programs, with the registers of ARM64EC
 LONGEST = 6
@@ -351,6 +352,13 @@ def main():
         used = uses(run, [(ids[s[0]] if len(s) == 2 else sequence[s[:-1]], ids[s[-1]], i, len(s)) for s, i in sequence.items()], len(content))
         for i in sorted(range(1, len(content)), key=lambda i: (i != 1, -used[i], i)):
             piece(i, content[i])
+        # Whole stretches of known code: see long.py
+        known_files = [f for f in os.environ.get("PIECES_LONG", "").split(",") if f] if bits == "ec" else []
+        add([" nop"] * (-size // 4 % 4))
+        stretch, long_table = long.table(known_files, size, ip, t, {k: starts[ids[k]] for k in ids if is_control(k)}, usable)
+        for at in range(0, len(stretch), 16):
+            out.append(" .long " + ", ".join(map(str, stretch[at:at + 16])))
+        size += 4 * len(stretch)
         pieces = size
         # What gives a word without a piece its own, the way in, and the way back to a cell
         # A thread that comes from a Windows program may have its stack 8 bytes off, which no access through sp allows.
@@ -398,6 +406,7 @@ def main():
         table = hashed(table)
         lines = [".p2align 3", ".globl NAME(%stable)" % p, "NAME(%stable):" % p, " .long %d, %d, %d, %d, %d, %d, %d, %d" % (len(singles) // 4, len(joined) // 4, len(marks), (pieces + 15) // 16 * 16, len(table) // 4, size, len(helpers), len(combinations))]
         lines += [" .long " + ", ".join(map(str, some[at:at + 16])) for some in (singles, joined, table, helpers, combinations, marks) for at in range(0, len(some), 16)]
+        lines += [".p2align 3", ".globl NAME(%slong)" % p, "NAME(%slong):" % p] + [" .long " + ", ".join(map(str, long_table[at:at + 16])) for at in range(0, len(long_table), 16)]
         tables += lines
     out += ["DATA"] + tables
     if True:
@@ -405,7 +414,7 @@ def main():
     open(sys.argv[1], "w", newline="\n").write("\n".join(out) + "\n")
 
 
-if IOS:
+if IOS or os.environ.get("PIECES_LONG"):
     import capstone
     A64 = capstone.Cs(capstone.CS_ARCH_ARM64, capstone.CS_MODE_ARM)
 if __name__ == "__main__":

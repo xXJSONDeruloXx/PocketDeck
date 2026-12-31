@@ -25,6 +25,6 @@ struct Machine { uint64_t *x, *sp, *pc; uint32_t *flags; void *v; };
 bool toCode(const Machine &m);
 // Before it goes on at an address in FEX's code.
 void toPiece(const Machine &m);
-struct Counts { uint64_t code, chains, sequences; };
+struct Counts { uint64_t code, chains, sequences, stretched, lost; };
 Counts counts();
 }
