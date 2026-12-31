@@ -16,6 +16,9 @@ def program(s):
     threads += part('int pthread_create(', 'int session_over(').replace(
         'int pthread_create(', 'int start_thread(')
     threads += part('static bool threads_left(', '// The threads that DXMT has')
+    # Darwin pthread_t is a pointer. glibc uses an integer for the same sentinel.
+    threads = threads.replace('change(pthread_self(), NULL)', 'change(pthread_self(), (pthread_t)0)')
+    threads = threads.replace('change(NULL, pthread_self())', 'change((pthread_t)0, pthread_self())')
     return r"""
 #include <assert.h>
 #include <errno.h>

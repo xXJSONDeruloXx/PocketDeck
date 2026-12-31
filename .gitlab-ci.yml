@@ -57,3 +57,14 @@ release:
         - name: DroidDeck.ipa
           url: $PACKAGE
           link_type: package
+
+# Optional checks for an existing pipeline. Tags only build and publish.
+regression:
+  image: node:24-bookworm
+  timeout: 10 minutes
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" || ($CI_COMMIT_BRANCH && $CI_PIPELINE_SOURCE =~ /^(web|api)$/)'
+      when: manual
+      allow_failure: true
+  script:
+    - bash tools/regression.sh
