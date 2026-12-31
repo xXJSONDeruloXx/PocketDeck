@@ -22,6 +22,19 @@ if standalone:
         raise SystemExit("STANDALONE needs WINDOWS_PACK from the same stage (tools/pack_standalone.py)")
     with open(os.environ["WINDOWS_PACK"], "rb") as f:
         windows_pack = f.read()
+    if not os.environ.get("STEAM_PACKAGES"):
+        raise SystemExit("STANDALONE needs STEAM_PACKAGES from tools/pin_steam.py")
+    with open(os.environ["STEAM_PACKAGES"], "rb") as f:
+        packages = f.read()
+    steam_build = json.loads(packages)["version"].encode()
+    # os.walk silently skips a missing stage or a linked Frameworks directory.
+    libraries = ("arm64", "arm64ec", "proton", "direct3d12", "libwindows", "libvulkan_kosmickrisp")
+    if os.path.islink(os.path.join(standalone, "Frameworks")):
+        raise SystemExit("STANDALONE must include a Frameworks directory, not a symlink")
+    for name in ["marks.json", "windows.state"] + ["Frameworks/" + lib + ".dylib" for lib in libraries]:
+        path = os.path.join(standalone, name)
+        if not os.path.isfile(path) or not os.path.getsize(path):
+            raise SystemExit("Missing or empty STANDALONE input: " + path)
     info["DDStandalone"] = True
     if os.environ.get("DEVELOPMENT"):
         info["DDDevelopment"] = True
@@ -53,8 +66,6 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=int(os.enviro
         z.writestr(entry, data)
     add("Info.plist", plistlib.dumps(info, fmt=plistlib.FMT_BINARY), 0o644)
     if standalone:
-        with open(os.environ["STEAM_PACKAGES"], "rb") as f:
-            packages = f.read()
         add("steam-packages.json", packages, 0o644)
         # What the App Store asks of each app: nothing is collected, and why it uses the functions that could tell one phone from another
         reasons = {"FileTimestamp": ["C617.1", "3B52.1"], "SystemBootTime": ["35F9.1"], "DiskSpace": ["E174.1", "85F4.1"], "UserDefaults": ["CA92.1"]}
@@ -63,7 +74,7 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=int(os.enviro
             "NSPrivacyAccessedAPITypes": [{"NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategory" + k, "NSPrivacyAccessedAPITypeReasons": v}
                                           for k, v in reasons.items()]}), 0o644)
         add("windows-pack.json", windows_pack, 0o644)
-        add("steam-build.txt", json.loads(packages)["version"].encode(), 0o644)
+        add("steam-build.txt", steam_build, 0o644)
         def framework(path):  # the App Store takes a library only like this
             name = os.path.basename(path).removesuffix(".dylib")
             with open(path, "rb") as f:

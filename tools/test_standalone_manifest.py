@@ -26,7 +26,12 @@ class Manifest(unittest.TestCase):
             path.write_bytes(b"fixture")
         (self.root / "unlock").mkdir()
         shutil.copyfile(app / "Info.plist", self.root / "unlock/Info.plist")
-        (self.root / "stage").mkdir()
+        self.stage = self.root / "stage"
+        (self.stage / "Frameworks").mkdir(parents=True)
+        for name in ("marks.json", "windows.state"):
+            (self.stage / name).write_bytes(b"fixture")
+        for name in ("arm64", "arm64ec", "proton", "direct3d12", "libwindows", "libvulkan_kosmickrisp"):
+            (self.stage / "Frameworks" / (name + ".dylib")).write_bytes(b"fixture")
         (self.root / "steam.json").write_text('{"version":"1"}')
         self.classic = (app / "windows-pack.json").read_bytes()
         self.archive = self.root / "test.zip"
@@ -50,6 +55,36 @@ class Manifest(unittest.TestCase):
         self.assertIn("WINDOWS_PACK", result.stderr)
         self.assertFalse(self.archive.exists())
 
+    def assert_rejected(self, missing):
+        self.archive.write_bytes(b"previous output")
+        result = self.pack(**self.config, WINDOWS_PACK="app/windows-pack.json")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(missing, result.stderr)
+        self.assertEqual(self.archive.read_bytes(), b"previous output")
+
+    def test_empty_stage(self):
+        shutil.rmtree(self.stage)
+        self.stage.mkdir()
+        self.assert_rejected("marks.json")
+
+    def test_missing_framework(self):
+        (self.stage / "Frameworks/arm64ec.dylib").unlink()
+        self.assert_rejected("arm64ec.dylib")
+
+    def test_empty_state(self):
+        (self.stage / "windows.state").write_bytes(b"")
+        self.assert_rejected("windows.state")
+
+    def test_linked_frameworks(self):
+        folder = self.stage / "Frameworks"
+        folder.rename(self.root / "libs")
+        folder.symlink_to(self.root / "libs", target_is_directory=True)
+        self.assert_rejected("Frameworks")
+
+    def test_missing_packages(self):
+        (self.root / "steam.json").unlink()
+        self.assert_rejected("steam.json")
+
     def test_classic(self):
         result = self.pack()
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -61,6 +96,10 @@ class Manifest(unittest.TestCase):
         result = self.pack(**self.config, WINDOWS_PACK="special.json")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.manifest(), data)
+        with zipfile.ZipFile(self.archive) as z:
+            root = "Payload/DroidDeck.app/"
+            self.assertEqual(z.read(root + "steam-build.txt"), b"1")
+            self.assertEqual(z.read(root + "Frameworks/arm64ec.framework/arm64ec"), b"fixture")
 
 
 if __name__ == "__main__":
