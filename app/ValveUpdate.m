@@ -333,7 +333,7 @@ bool valve_pinned_here(void) {
     NSDictionary *packages = pinned_packages(v);
     if (!packages) return false;
     for (NSString *name in packages)
-        if (!present(v, name, packages[name][1])) return false;
+        if ((wanted(name) || [name isEqual:FOR_WINDOWS]) && !present(v, name, packages[name][1])) return false;  // as install_packages chooses
     return true;
 }
 bool valve_download_pinned(Tell tell) {
