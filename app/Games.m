@@ -73,7 +73,7 @@ static NSString *put_together(NSString *proton) {
         [fm createDirectoryAtPath:here withIntermediateDirectories:YES attributes:nil error:nil];
         NSSet *mine = [NSSet setWithArray:[fm contentsOfDirectoryAtPath:from error:nil]];
         NSString *direct3d12 = [files stringByAppendingPathComponent:[n hasPrefix:@"i386"] ? @"lib/wine/vkd3d-proton/i386-windows" : @"lib/wine/vkd3d-proton/aarch64-windows"];
-        if (shell_signed() && ![n hasPrefix:@"i386"]) direct3d12 = [marked ? [marked stringByAppendingPathComponent:@"own"] : own stringByAppendingPathComponent:@"prepared/lib/wine/vkd3d-proton/aarch64-windows"];
+        if (shell_signed() && ![n hasPrefix:@"i386"]) direct3d12 = marked ? [marked stringByAppendingPathComponent:@"proton/vkd3d-proton/aarch64-windows"] : [own stringByAppendingPathComponent:@"prepared/lib/wine/vkd3d-proton/aarch64-windows"];
         for (NSString *f in has_direct3d12() ? [fm contentsOfDirectoryAtPath:direct3d12 error:nil] : nil) if ([f.pathExtension isEqual:@"dll"]) valve += !symlink([direct3d12 stringByAppendingPathComponent:f].fileSystemRepresentation, [here stringByAppendingPathComponent:f].fileSystemRepresentation);
         for (NSString *f in mine) ours += !symlink([from stringByAppendingPathComponent:f].fileSystemRepresentation, [here stringByAppendingPathComponent:f].fileSystemRepresentation);
         // Each file of Valve's holds the code for ARM programs and that for x64 ones. Those for 32-bit programs are apart.

@@ -1,9 +1,10 @@
-"""stage_standalone.py <to> <Proton's lib/wine> <our ARM64 files> <our ARM64EC files> <Direct3D 12 files> <our i386 files> <others> <libwindows.dylib> <windows.state> <libvulkan_kosmickrisp.dylib>
+"""stage_standalone.py <to> <Proton's lib/wine> <our ARM64 files> <our ARM64EC files> <our i386 files> <others> <libwindows.dylib> <windows.state> <libvulkan_kosmickrisp.dylib>
 
 Puts together what the app that needs no unlock has for Windows games. <to>/app goes into it (STANDALONE of app/pack.py): the code of all files for ARM64 as
 libraries to be signed, and marks.json, see app/SignedFiles.h. <to>/windows holds our files as they were built, which the app downloads, as the usual one
 does: virus scanners on PCs know few of Wine's files, and take an app away that brings them. Proton's come from Steam. A folder can be several, with commas
 between them; of two files with one name the later one counts. <others> has cacert.pem, without.txt and the folder compat."""
+import hashlib
 import json
 import pathlib
 import shutil
@@ -12,8 +13,8 @@ import sys
 
 SIGNED = pathlib.Path(__file__).parent.parent / "fexwasm/wine/signed.py"
 to, proton = map(pathlib.Path, sys.argv[1:3])
-arm64, arm64ec, twelve, i386 = ({f.name: f for d in a.split(",") for f in sorted(pathlib.Path(d).iterdir()) if f.is_file()} for a in sys.argv[3:7])
-others, libwindows, state, vulkan = map(pathlib.Path, sys.argv[7:])
+arm64, arm64ec, i386 = ({f.name: f for d in a.split(",") for f in sorted(pathlib.Path(d).iterdir()) if f.is_file()} for a in sys.argv[3:6])
+others, libwindows, state, vulkan = map(pathlib.Path, sys.argv[6:])
 if to.exists():
     shutil.rmtree(to)
 (to / "app/Frameworks").mkdir(parents=True)
@@ -37,13 +38,17 @@ def pack(folder, files):
     at = to / "windows" / folder
     at.mkdir(parents=True)
     for f in files:
+        if hashlib.sha256(f.read_bytes()).digest() in valves:
+            raise SystemExit(f"{f} is Valve's own, the phone has it from Steam")
         shutil.copyfile(f, at / f.name)
 
 
+valves = {hashlib.sha256(f.read_bytes()).digest() for f in proton.rglob("*") if f.is_file()}
 programs = {".dll", ".exe", ".drv", ".sys", ".acm", ".ax", ".cpl", ".ocx", ".com", ".ds", ".tlb", ".msstyles", ".vxd", ".mod16", ".dll16", ".drv16", ".exe16"}
 code("proton", {"proton/" + d: [f for f in sorted((proton / d).iterdir()) if f.suffix in programs] for d in ("aarch64-windows", "icu/aarch64-windows")})
-TWELVE = "prepared/lib/wine/vkd3d-proton/aarch64-windows"
-for name, folder, files in (("arm64", "aarch64-windows", arm64), ("arm64ec", "arm64ec-windows", arm64ec), ("direct3d12", TWELVE, twelve)):
+TWELVE = "vkd3d-proton/aarch64-windows"
+code("direct3d12", {"proton/" + TWELVE: sorted((proton / TWELVE).glob("*.dll"))})
+for name, folder, files in (("arm64", "aarch64-windows", arm64), ("arm64ec", "arm64ec-windows", arm64ec)):
     code(name, {"own/" + folder: list(files.values())})
     pack(folder, files.values())
 pack("i386-windows", i386.values())
