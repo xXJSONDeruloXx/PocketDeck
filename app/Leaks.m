@@ -96,6 +96,35 @@ static NSString *guest_place(uint64_t rip) {
     }
     return @"made at run time";
 }
+// Where a thread stands with all its callers. Of a game's own code there are no frames: what is on its stack and comes after a call instead.
+static NSString *whole_stack(thread_t thread) {
+    thread_extended_info_data_t e = {0}; mach_msg_type_number_t en = THREAD_EXTENDED_INFO_COUNT;
+    thread_info(thread, THREAD_EXTENDED_INFO, (thread_info_t)&e, &en);
+    NSMutableString *said = [NSMutableString stringWithFormat:@"stack %u %s:", thread, e.pth_name];
+    arm_thread_state64_t a; mach_msg_type_number_t an = ARM_THREAD_STATE64_COUNT;
+    if (thread_get_state(thread, ARM_THREAD_STATE64, (thread_state_t)&a, &an)) return @"";
+    uint64_t pc = a.__pc & 0xFFFFFFFFFF, frame[2] = {a.__fp, a.__lr}, last = 0;
+    for (int i = 0; i < 40 && pc > 0x100000000; i++) {
+        char w[300] = "";
+        bool windows = pc >= 0x7000000000 && pc < 0x7400000000;
+        if (!windows) where(w, sizeof w, (void *)pc);
+        [said appendFormat:@" %.90s", windows ? guest_place(pc).UTF8String : w];
+        if (i) { last = frame[0]; if (!peek(frame[0], frame, 16)) break; }
+        pc = frame[1] & 0xFFFFFFFFFF;
+    }
+    if (last < 0x7000000000 || last >= 0x7400000000) return [said stringByAppendingString:@"\n"];
+    [said appendString:@" |"];
+    int found = 0;
+    for (uint64_t at = last & ~7ull; at < last + 0x3000 && found < 24; at += 8) {
+        uint64_t to; uint8_t b[7];
+        if (!peek(at, &to, 8)) break;
+        if (to < 0x7000000000 || to >= 0x7400000000 || !peek(to - 7, b, 7)) continue;
+        if (b[2] != 0xe8 && !(b[5] == 0xff && (b[6] & 0x38) == 0x10) && !(b[4] == 0xff && (b[5] & 0xf8) == 0x50) && !(b[1] == 0xff && (b[2] & 0x38) == 0x10)) continue;
+        NSString *place = guest_place(to);
+        if (![place hasPrefix:@"made"]) { [said appendFormat:@" %@", place]; found++; }
+    }
+    return [said stringByAppendingString:@"\n"];
+}
 void sample_threads(void) {
     enum { MOST = 6, SAMPLES = 8000, PROCESSES = 8 };
     Pieces with[PROCESSES]; int processes = 0;
@@ -170,6 +199,7 @@ void sample_threads(void) {
         [said appendFormat:@"thread %u %d%% %s\n", busy[k], usage[k] * 100 / TH_USAGE_SCALE, e.pth_name];
         for (NSString *what in seen[k]) [said appendFormat:@"%lu %@\n", (unsigned long)[seen[k] countForObject:what], what];
     }
+    for (mach_msg_type_number_t j = 0; j < n; j++) if (all[j] != me) [said appendString:whole_stack(all[j])];
     NSCountedSet<NSString *> *files = [NSCountedSet new];
     unsigned long whole = 0;
     for (NSNumber *g in guest) {
