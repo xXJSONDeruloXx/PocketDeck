@@ -118,7 +118,7 @@ void sample_threads(void) {
     }
     NSMutableArray<NSCountedSet *> *seen = [NSMutableArray new];
     for (int k = 0; k < count; k++) [seen addObject:[NSCountedSet new]];
-    NSMutableSet<NSNumber *> *lines = [NSMutableSet new];
+    NSMutableDictionary<NSNumber *, NSData *> *lines = [NSMutableDictionary new];  // read when first seen: FEX may throw its code away before the end
     NSCountedSet<NSNumber *> *guest = [NSCountedSet new];
     for (int s = 0; s < SAMPLES; s++) {
         for (int k = 0; k < count; k++) @autoreleasepool {
@@ -140,7 +140,9 @@ void sample_threads(void) {
                 if (code - p->arena >= 1 << 27) continue; // of another process with the same library
                 uint32_t word = 0;
                 if (chain) peek(code, &word, 4);
-                [lines addObject:@(code & ~63ull)];
+                NSNumber *line = @(code & ~63ull);
+                uint32_t w[16];
+                if (!lines[line] && peek(code & ~63ull, w, 64)) lines[line] = [NSData dataWithBytes:w length:64];
                 uint64_t header, rip; uint32_t tail;  // what FEX notes at a block's start
                 if (!k && peek(a.__x[28], &header, 8) && peek(header, &tail, 4) && peek(header + tail + 8, &rip, 8)) [guest addObject:@(rip)];
                 what = chain ? [NSString stringWithFormat:@"chain %08x %llx %llx", word, code, pc - p->kinds] : [NSString stringWithFormat:@"piece %llx %llx", code, pc - p->first];
@@ -170,8 +172,7 @@ void sample_threads(void) {
     probe_log("sample: the game's own code, %lu:%s", whole, shares.UTF8String);
     for (NSNumber *g in guest) [said appendFormat:@"guest %lu %llx %@\n", (unsigned long)[guest countForObject:g], g.unsignedLongLongValue, guest_place(g.unsignedLongLongValue)];
     for (NSNumber *l in lines) {
-        uint32_t w[16];
-        if (!peek(l.unsignedLongLongValue, w, 64)) continue;
+        const uint32_t *w = lines[l].bytes;
         [said appendFormat:@"line %llx", l.unsignedLongLongValue];
         for (int i = 0; i < 16; i++) [said appendFormat:@" %08x", w[i]];
         [said appendString:@"\n"];
