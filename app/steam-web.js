@@ -503,18 +503,35 @@
     for (const t of ['keydown', 'keypress', 'keyup', 'beforeinput'])
       w.addEventListener(t, (e) => { if (e.isTrusted && !typed.has(w)) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
     w.addEventListener('focusin', (e) => { if (e.target.matches?.('input, textarea, [contenteditable]')) e.target.inputMode = 'none'; }, true);
-    // iOS keeps a tap on a text field for its own editing, and the page gets no click.
-    let from;
-    w.addEventListener('touchstart', (e) => { from = e.touches.length === 1 ? e.touches[0] : null; }, { capture: true, passive: true });
-    w.addEventListener('touchend', (e) => {
+    // The page gets the click of a tap from here. iOS gives none for a text field, and for whatever changes under a pointer it takes the first tap for a look.
+    let from, since, scrolled = 0, corner;
+    const click = (e) => {
       const f = e.target, to = e.changedTouches[0];
-      if (!from || e.touches.length || !edits(f, w) || Math.hypot(to.clientX - from.clientX, to.clientY - from.clientY) > 12) return;
+      if (!from || e.touches.length || Math.hypot(to.clientX - from.clientX, to.clientY - from.clientY) > 12) return;
+      from = null;
       e.preventDefault();
+      // When what was tapped goes away, WebKit looks for what is under a mouse that it takes to be in the corner. That was Steam's search field.
+      if (!corner?.isConnected) {
+        corner = w.document.createElement('div');
+        corner.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;z-index:2147483647';
+        w.document.documentElement.append(corner);
+      }
       const tell = (type) => f.dispatchEvent(new w.MouseEvent(type, { bubbles: true, cancelable: true, composed: true, view: w, clientX: to.clientX, clientY: to.clientY, detail: 1 }));
-      if (tell('mousedown')) f.focus();
+      if (tell('mousedown')) f.closest('input, textarea, button, a[href], [tabindex], [contenteditable]')?.focus({ preventScroll: true });
       tell('mouseup');
       tell('click');
-    }, { capture: true, passive: false });
+    };
+    w.addEventListener('scroll', () => { scrolled = performance.now(); }, { capture: true, passive: true });
+    w.addEventListener('touchstart', (e) => {
+      since = performance.now();
+      from = e.touches.length === 1 && since - scrolled > 100 ? e.touches[0] : null;  // a touch that stops a list is no tap
+    }, { capture: true, passive: true });
+    w.addEventListener('touchstart', (e) => { if (e.defaultPrevented) from = null; }, { passive: true });
+    w.addEventListener('touchend', (e) => { if (edits(e.target, w)) click(e); }, { capture: true, passive: false });
+    w.addEventListener('touchend', (e) => {
+      const now = performance.now();
+      if (!e.defaultPrevented && now - since < 500 && scrolled < since && e.target.closest && !e.target.closest('select, input[type=range], video, iframe')) click(e);
+    }, { passive: false });
   };
   const edits =(e, w) => e instanceof w.HTMLTextAreaElement || (e instanceof w.HTMLInputElement && e.selectionStart !== null) || e.isContentEditable;
   // A key by Windows' number and its name, or a text, for the window in front
