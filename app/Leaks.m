@@ -14,7 +14,7 @@ extern void (*malloc_logger)(uint32_t type, uintptr_t a, uintptr_t b, uintptr_t 
 enum { SLOTS = 1 << 17, DEPTH = 22 };
 typedef struct { uintptr_t at; uint32_t size; uint32_t when; void *by[DEPTH]; } Kept;
 static Kept *kept;
-static uint32_t now_s;
+static _Atomic uint32_t now_s;
 static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
 
 static uint32_t mix(uintptr_t p) { return (uint32_t)((p >> 4) * 0x9E3779B97F4A7C15ull >> 32); }
@@ -45,6 +45,7 @@ void where(char *out, size_t n, void *pc) {
 }
 static void tell(uint32_t from, uint32_t to) {  // what was allocated in this span and is still there
     Kept *copy = malloc(SLOTS * sizeof *copy);
+    if (!copy) return;
     os_unfair_lock_lock(&lock); memcpy(copy, kept, SLOTS * sizeof *copy); os_unfair_lock_unlock(&lock);
     NSMutableDictionary *bytes = [NSMutableDictionary new], *count = [NSMutableDictionary new], *example = [NSMutableDictionary new];
     size_t all = 0;
@@ -221,17 +222,28 @@ void sample_threads(void) {
     [said writeToFile:[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/samples.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
     probe_log("sample: %d threads, %d processes with pieces", count, processes);
     for (mach_msg_type_number_t j = 0; j < n; j++) mach_port_deallocate(mach_task_self(), all[j]);
+    mach_port_deallocate(mach_task_self(), me);
     vm_deallocate(mach_task_self(), (vm_address_t)all, n * sizeof *all);
 }
 static uint32_t began, ended;
-void leaks_game(bool starts) { if (starts) { began = now_s; ended = 0; } else ended = now_s; }
+void leaks_game(bool starts) {
+    os_unfair_lock_lock(&lock);
+    if (starts) { began = now_s; ended = 0; } else ended = now_s;
+    os_unfair_lock_unlock(&lock);
+}
 void leaks_start(void) {
     kept = calloc(SLOTS, sizeof *kept);
+    if (!kept) return;
     dispatch_queue_t q = dispatch_queue_create("leaks", NULL);
     static dispatch_source_t t;
     t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, q);
     dispatch_source_set_timer(t, DISPATCH_TIME_NOW, NSEC_PER_SEC, 0);
-    dispatch_source_set_event_handler(t, ^{ now_s++; if (ended && now_s == ended + 8) tell(began, ended + 1); });
+    dispatch_source_set_event_handler(t, ^{
+        os_unfair_lock_lock(&lock);
+        uint32_t from = began, to = ended, now = ++now_s;
+        os_unfair_lock_unlock(&lock);
+        if (to && now == to + 8) tell(from, to + 1);
+    });
     dispatch_resume(t);
 #ifndef PUBLIC_ONLY  // Apple does not publish it
     malloc_logger = heard;
