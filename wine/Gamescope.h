@@ -10,4 +10,6 @@ extern GamescopeWants gamescope_wants;
 @interface GameLayer : CAMetalLayer
 @end
 void gamescope_output(int w, int h);
+void gamescope_shown(void);  // a game shows a picture
+extern _Atomic int gamescope_unfiltered;  // how many surfaces of MoltenVK's there are, which shows its pictures itself, without the filters
 void gamescope_vblank(double at, int hz);

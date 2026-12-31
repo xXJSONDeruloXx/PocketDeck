@@ -43,6 +43,12 @@ int gamescope_frames(double *times, int max) {
     return have;
 }
 
+void gamescope_shown(void) {
+    shown[shown_count & 255] = CACurrentMediaTime();
+    shown_count++;
+}
+_Atomic int gamescope_unfiltered;
+
 // How bright the game wants the screen (SetDeviceGammaRamp), which win32u keeps
 extern int get_float_gamma_ramp(float *ramp, int *serial);
 // What night mode leaves of each colour, where the app does not ask iOS's compositor for it
@@ -129,11 +135,26 @@ static id<MTLTexture> filter_source(id<MTLTexture> texture) {
     return format == texture.pixelFormat ? texture : [texture newTextureViewWithPixelFormat:format];
 }
 
+// What the SDK for this file does not know yet: Metal 4's queue, and the list of what the graphics chip may use there
+@protocol Metal4Queue
+- (void)signalEvent:(id<MTLEvent>)e value:(uint64_t)v;
+- (void)addResidencySet:(id)s;
+@end
+@protocol Residents
+- (id)newResidencySetWithDescriptor:(id)d error:(NSError **)e;
+- (void)addAllocation:(id)a;
+- (void)removeAllocation:(id)a;
+- (void)commit;
+- (void)requestResidency;
+@end
+
 @class GameLayer;
 // What the game gets in place of the display's own picture, when that is made from it by a filter
 @interface GameFrame : NSObject <CAMetalDrawable>
 @property(nonatomic) id<MTLTexture> texture;
 @property(nonatomic) GameLayer *layer;
+@property(nonatomic) uint64_t turn;
+@property(nonatomic) NSMutableArray<MTLDrawablePresentedHandler> *handlers;
 @end
 
 @implementation GameLayer {
@@ -150,6 +171,11 @@ static id<MTLTexture> filter_source(id<MTLTexture> texture) {
     MTLPixelFormat _made, _failed;
     __weak id<MTLDevice> _madeOn, _failedOn;
     CFTimeInterval _retryAt;
+    // For Vulkan's driver on Metal 4
+    id<MTLEvent> _drawn;
+    uint64_t _turns;
+    id _residents;
+    __weak id _residentOn;
 }
 - (void)setDrawableSize:(CGSize)s { _size = s; if (!_filtered) super.drawableSize = s; }
 - (CGSize)drawableSize { return _filtered ? _size : super.drawableSize; }
@@ -223,14 +249,14 @@ static id<MTLTexture> filter_source(id<MTLTexture> texture) {
     CGSize large = CGSizeMake(to >> 32, (uint32_t)to), from = self.drawableSize;
     MTLPixelFormat format = plain(self.pixelFormat);
     bool scale = gamescope_wants.filter == 5 && format && from.width > 1 && from.width < large.width * .999 && from.height < large.height * .999;
-    bool bright = [self wants_ramp] && format && from.width > 1, filter = (scale || bright) && [self make:format];
+    bool bright = [self wants_ramp] && format && from.width > 1, filter = (scale || bright) && !gamescope_unfiltered && [self make:format];
     if (filter != _filtered || (filter && (to != _output || scale != _scaled || (!scale && !CGSizeEqualToSize(super.drawableSize, from))))) {
         MTLPixelFormat asked = self.pixelFormat;
         _size = from; _format = asked; _filtered = filter; _output = to; _scaled = scale;
         super.drawableSize = filter && scale ? large : from;
         super.pixelFormat = filter ? format : asked;
         _larger = _brighter = nil;
-        if (!filter) @synchronized(self) { _free = nil; }
+        if (!filter) @synchronized(self) { for (id<MTLTexture> t in _free) [self forget:t]; _free = nil; }
     }
     if (!filter) return [super nextDrawable];
     GameFrame *f = [GameFrame new];
@@ -240,6 +266,7 @@ static id<MTLTexture> filter_source(id<MTLTexture> texture) {
             id<MTLTexture> t = _free.lastObject;
             [_free removeLastObject];
             if (t.width == (NSUInteger)from.width && t.height == (NSUInteger)from.height && t.pixelFormat == _format) f.texture = t;
+            else [self forget:t];
         }
     }
     if (!f.texture) {
@@ -247,10 +274,29 @@ static id<MTLTexture> filter_source(id<MTLTexture> texture) {
         d.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView;
         d.storageMode = MTLStorageModePrivate;
         f.texture = [self.device newTextureWithDescriptor:d];
+        if (f.texture) @synchronized(self) { [_residents addAllocation:f.texture]; [_residents commit]; }
     }
+    @synchronized(self) { f.turn = ++_turns; }
     return f.texture ? f : nil;
 }
-- (void)done:(id<MTLTexture>)t { @synchronized(self) { if (!_free) _free = [NSMutableArray new]; if (_filtered && _free.count < 4) [_free addObject:t]; } }
+- (void)forget:(id<MTLTexture>)t { [_residents removeAllocation:t]; [_residents commit]; }  // within the lock
+// Vulkan's driver on Metal 4 draws the picture with a queue that must be told what it uses.
+- (void)draws:(id<MTLTexture>)t on:(id)queue {
+    @synchronized(self) {
+        if (!_residents) {
+            NSError *e = nil;
+            _residents = [(id)self.device newResidencySetWithDescriptor:[NSClassFromString(@"MTLResidencySetDescriptor") new] error:&e];
+            if (!_residents) fprintf(stderr, "gamescope: no residency set: %s\n", e.description.UTF8String ?: "");
+            for (id<MTLTexture> free in _free) [_residents addAllocation:free];
+        }
+        // The set may be newer than the picture. What it has already it does not take twice.
+        [_residents addAllocation:t];
+        [_residents commit];
+        if (_residents && _residentOn != queue) { [(id<Metal4Queue>)queue addResidencySet:_residents]; [_residents requestResidency]; _residentOn = queue; }
+    }
+}
+- (id<MTLEvent>)drawn { @synchronized(self) { if (!_drawn) _drawn = [self.device newEvent]; return _drawn; } }
+- (void)done:(id<MTLTexture>)t { @synchronized(self) { if (!_free) _free = [NSMutableArray new]; if (_filtered && _free.count < 4) [_free addObject:t]; else [self forget:t]; } }
 - (void)draw:(id<MTLTexture>)from to:(id<MTLTexture>)to with:(id<MTLRenderPipelineState>)how in:(id<MTLCommandBuffer>)commands {
     MTLRenderPassDescriptor *d = [MTLRenderPassDescriptor new];
     d.colorAttachments[0].texture = to;
@@ -300,15 +346,29 @@ static id<MTLTexture> filter_source(id<MTLTexture> texture) {
 - (void)dealloc { if (_texture) [_layer done:_texture]; }
 - (NSUInteger)drawableID { return 0; }
 - (CFTimeInterval)presentedTime { return 0; }
-- (void)present {}
+// Vulkan's driver (kosmickrisp/0014) calls these three. The last can come before the second: what it asks for waits on the graphics chip.
+- (void)drawnFrom:(id)queue { [_layer draws:_texture on:queue]; }
+- (void)drawnBy:(id)queue { [(id<Metal4Queue>)queue signalEvent:_layer.drawn value:_turn]; }
+- (void)present {
+    static id<MTLCommandQueue> queue;
+    @synchronized(GameFrame.class) { if (queue.device != _layer.device) queue = [_layer.device newCommandQueue]; }
+    id<MTLCommandBuffer> commands = [queue commandBuffer];
+    [commands encodeWaitForEvent:_layer.drawn value:_turn];
+    id<CAMetalDrawable> to = [_layer filter:self in:commands];
+    NSArray<MTLDrawablePresentedHandler> *handlers = _handlers;
+    if (to) {
+        for (MTLDrawablePresentedHandler f in handlers) [to addPresentedHandler:f];
+        [commands presentDrawable:to];
+    } else [commands addCompletedHandler:^(id<MTLCommandBuffer> b) { for (MTLDrawablePresentedHandler f in handlers) f(self); }];
+    [commands commit];
+}
 - (void)presentAtTime:(CFTimeInterval)t {}
 - (void)presentAfterMinimumDuration:(CFTimeInterval)d {}
-- (void)addPresentedHandler:(MTLDrawablePresentedHandler)f {}
+- (void)addPresentedHandler:(MTLDrawablePresentedHandler)f { if (!_handlers) _handlers = [NSMutableArray new]; [_handlers addObject:f]; }
 @end
 
 // Called where a game shows a picture, before Metal is told to: what is shown really, or nothing.
 id gamescope_finish(id<MTLCommandBuffer> commands, id<CAMetalDrawable> picture) {
-    shown[shown_count & 255] = CACurrentMediaTime();
-    shown_count++;
+    gamescope_shown();
     return [picture isKindOfClass:GameFrame.class] ? [((GameFrame *)picture).layer filter:(GameFrame *)picture in:commands] : picture;
 }

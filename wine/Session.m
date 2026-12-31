@@ -680,10 +680,11 @@ static int files_before;
 static int standard[3];
 static void put_back_standard(void) { for (int i = 0; i < 3; i++) if (standard[i] >= 0) { REAL(dup2)(standard[i], i); REAL(close)(standard[i]); } }
 __attribute__((visibility("default"))) bool windows_can_start(void) { return !unclean; }
-// Direct3D's and OpenGL's pictures, and those of plain windows such as a game's launcher
+// Direct3D's and OpenGL's pictures, Vulkan's (and with them Direct3D 12's), and those of plain windows such as a game's launcher
 extern uint64_t madeira_frame_count(void);
 extern unsigned long long winios_surface_present_count(void);
-__attribute__((visibility("default"))) uint64_t windows_pictures(void) { return madeira_frame_count() + winios_surface_present_count(); }
+extern uint64_t vulkan_pictures(void);
+__attribute__((visibility("default"))) uint64_t windows_pictures(void) { return madeira_frame_count() + winios_surface_present_count() + vulkan_pictures(); }
 bool session_begin(NSString *folder) {
     if (!started) {
         if (pthread_key_create(&living, leaving)) return false;
