@@ -272,6 +272,7 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
     self.space = storage_free();
     [self wait];
     [self refresh];
+    if (shell_standalone() && valve_pinned_here() && !windows_here()) [self download];
 #ifndef PUBLIC_ONLY
     if (shell_standalone()) return;
     if (!signed_client() && valve_here() && !windows_here()) [self download];
@@ -436,7 +437,7 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
     }
 }
 - (void)drawSteam {
-    bool update = valve_here() && !shell_standalone();
+    bool update = shell_standalone() ? valve_pinned_here() && !windows_here() : valve_here();
     if (self.downloadingSigned && !shell_standalone()) [self head:0 picture:@"arrow.down.to.line" title:@"Get Steam" why:@"Downloading the Steam files that match this app from Valve."];
     else [self head:0 picture:@"arrow.down.to.line" title:update ? @"One moment" : @"Get Steam"
            why:update ? @"This version of DroidDeck brings a new part for Windows games." : @"Your Steam library, on your iPhone. Everything runs here: nothing is streamed."];
@@ -790,7 +791,7 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
     [self refresh];
     UIApplication.sharedApplication.idleTimerDisabled = YES;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        const double wine = windows_here() ? 0 : valve_here() ? 1 : .14;  // its part of all that is to come
+        const double wine = windows_here() ? 0 : shell_standalone() ? valve_pinned_here() ? 1 : .25 : valve_here() ? 1 : .14;  // its part of all that is to come
         Tell tell = ^(double part) { dispatch_async(dispatch_get_main_queue(), ^{
             [self.bar setProgress:part animated:YES];
             self.amount.text = part < .999 ? [NSString stringWithFormat:@"Downloading, %.0f%%", part * 100] : @"Unpacking";

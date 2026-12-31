@@ -26,7 +26,7 @@ static bool has(NSString *version, NSString *name) { return [FM fileExistsAtPath
 static bool mark(NSString *version, NSString *name) { return [NSData.data writeToFile:at(version, name) atomically:YES]; }
 
 // The programs, and everything meant for all systems (pages, pictures, sounds, texts)
-extern bool shell_standalone(void);
+extern bool shell_standalone(void), shell_development(void);
 static bool wanted(NSString *package) {
     static NSSet *programs;
     if (!programs) programs = shell_standalone() ? [NSSet setWithArray:@[@"bins_osx", @"bins_client_osx"]]  // its pages are in WebKit, so it needs no Chromium
@@ -360,7 +360,7 @@ NSString *valve_use(NSString *steam) {
 // Our part of Wine, which runs Windows games: windows-pack.json says where it is and what its hash is. It is downloaded once for every new one. In the app itself
 // it made virus scanners on PCs, which know few of Wine's files, take the whole app away from those who install it from there.
 #import "WindowsFolder.h"
-extern bool shell_standalone(void);
+extern bool shell_standalone(void), shell_development(void);
 static NSString *windows_folder(void) { return shell_standalone() ? signed_windows() : classic_windows(); }
 static NSDictionary *windows_pack(void) {
     NSData *d = [NSData dataWithContentsOfFile:[NSBundle.mainBundle pathForResource:@"windows-pack" ofType:@"json"]];
@@ -378,7 +378,7 @@ static bool wine_files(NSString *dir) {
 }
 bool windows_here(void) {
     NSString *mark = [NSString stringWithContentsOfFile:[windows_folder() stringByAppendingPathComponent:@"version"] encoding:NSUTF8StringEncoding error:nil];
-    return [mark isEqual:@"dev"] || ([mark isEqual:windows_pack()[@"sha256"]] && wine_files(windows_folder()));
+    return (shell_development() && [mark isEqual:@"dev"]) || ([mark isEqual:windows_pack()[@"sha256"]] && wine_files(windows_folder()));
 }
 bool windows_download(Tell tell) {
     NSString *live = windows_folder();
