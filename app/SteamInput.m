@@ -44,7 +44,7 @@ static bool follow_order(void) {  // with the lock; whether the order has change
     static uint64_t looked;
     static char *file;
     uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-    if (now - looked < 20000000) return false;
+    if (now - looked < 100000000) return false;
     looked = now;
     if (!file) file = strdup([@(getenv("HOME")) stringByAppendingPathComponent:@"Library/Application Support/Steam/config/virtualgamepadinfo.txt"].fileSystemRepresentation);
     struct stat is;
