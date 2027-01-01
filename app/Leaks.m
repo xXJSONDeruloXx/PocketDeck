@@ -126,7 +126,74 @@ static NSString *whole_stack(thread_t thread) {
     }
     return [said stringByAppendingString:@"\n"];
 }
+// What the busiest threads were at when the system worked for them, and the last address that each faulted at, a thousand times a second. The threads are chosen anew every 200 ms.
+static void sample_faults(void) {
+    enum { MOST = 4, SAMPLES = 7000 };
+    NSCountedSet<NSString *> *regions = [NSCountedSet new], *by = [NSCountedSet new], *work = [NSCountedSet new];
+    NSCountedSet<NSNumber *> *pages = [NSCountedSet new];
+    thread_t busy[MOST] = {0}, me = mach_thread_self();
+    uint64_t last[MOST] = {0}, spent[MOST] = {0};  // microseconds in the system
+    int count = 0;
+    for (int s = 0; s < SAMPLES; s++) @autoreleasepool {
+        if (s % 200 == 0) {
+            for (int k = 0; k < count; k++) mach_port_deallocate(mach_task_self(), busy[k]);
+            thread_act_array_t all; mach_msg_type_number_t n;
+            if (task_threads(mach_task_self(), &all, &n)) return;
+            int usage[MOST] = {0};
+            count = 0;
+            for (mach_msg_type_number_t j = 0; j < n; j++) {
+                thread_basic_info_data_t b; mach_msg_type_number_t bn = THREAD_BASIC_INFO_COUNT;
+                bool take = all[j] != me && !thread_info(all[j], THREAD_BASIC_INFO, (thread_info_t)&b, &bn) && b.cpu_usage >= TH_USAGE_SCALE / 25 && (count < MOST || usage[MOST - 1] < b.cpu_usage);
+                if (!take) { mach_port_deallocate(mach_task_self(), all[j]); continue; }
+                if (count == MOST) mach_port_deallocate(mach_task_self(), busy[MOST - 1]);
+                int k = count < MOST ? count++ : MOST - 1;
+                for (; k && usage[k - 1] < b.cpu_usage; k--) usage[k] = usage[k - 1], busy[k] = busy[k - 1];
+                usage[k] = b.cpu_usage, busy[k] = all[j];
+            }
+            vm_deallocate(mach_task_self(), (vm_address_t)all, n * sizeof *all);
+            memset(last, 0, sizeof last), memset(spent, 0, sizeof spent);
+            for (int k = 0; k < count; k++) for (int u = 0; u < usage[k] / 10; u++) [work addObject:[NSString stringWithFormat:@"%u", busy[k]]];
+        }
+        for (int k = 0; k < count; k++) {
+            arm_exception_state64_t e; mach_msg_type_number_t en = ARM_EXCEPTION_STATE64_COUNT;
+            thread_basic_info_data_t t; mach_msg_type_number_t tn = THREAD_BASIC_INFO_COUNT;
+            if (thread_get_state(busy[k], ARM_EXCEPTION_STATE64, (thread_state_t)&e, &en) || thread_info(busy[k], THREAD_BASIC_INFO, (thread_info_t)&t, &tn)) continue;
+            uint64_t system = t.system_time.seconds * 1000000ull + t.system_time.microseconds, more = spent[k] ? system - spent[k] : 0;
+            bool moved = last[k] && e.__far != last[k];
+            last[k] = e.__far, spent[k] = system;
+            if (more < 100) continue;
+            arm_thread_state64_t a; mach_msg_type_number_t an = ARM_THREAD_STATE64_COUNT;
+            if (thread_get_state(busy[k], ARM_THREAD_STATE64, (thread_state_t)&a, &an)) continue;
+            vm_address_t at = e.__far & 0xFFFFFFFFFF; vm_size_t size = 0; natural_t depth = 16;
+            struct vm_region_submap_info_64 i; mach_msg_type_number_t c = VM_REGION_SUBMAP_INFO_COUNT_64;
+            uint64_t page = at >> 14;
+            if (vm_region_recurse_64(mach_task_self(), &at, &size, &depth, (vm_region_recurse_info_t)&i, &c)) continue;
+            char w[300], v[300];
+            where(w, sizeof w, (void *)(a.__pc & 0xFFFFFFFFFF)), where(v, sizeof v, (void *)(a.__lr & 0xFFFFFFFFFF));
+            [pages addObject:@(page)];
+            [regions addObject:[NSString stringWithFormat:@"%lx + %lx tag %u share %u access %d esr %x", (unsigned long)at, (unsigned long)size, i.user_tag, i.share_mode, i.protection, e.__esr]];
+            [by addObject:[NSString stringWithFormat:@"thread %u %s %.120s < %.120s", busy[k], moved ? "new address" : "same address", w, v]];
+        }
+        usleep(1000);
+    }
+    NSMutableString *said = [NSMutableString new];
+    unsigned long whole = 0;
+    for (NSNumber *p in pages) whole += [pages countForObject:p];
+    [said appendFormat:@"%lu times in the system, last faults at %lu pages", whole, (unsigned long)pages.count];
+    for (NSArray *one in @[@[@"busy", work], @[@"region", regions], @[@"by", by]]) {
+        NSCountedSet *set = one[1];
+        int shown = 0;
+        for (id x in [set.allObjects sortedArrayUsingComparator:^(id a, id b) { return [@([set countForObject:b]) compare:@([set countForObject:a])]; }])
+            if (shown++ < 14) [said appendFormat:@" | %@ %lu: %@", one[0], (unsigned long)[set countForObject:x], x];
+    }
+    int shown = 0;
+    for (NSNumber *x in [pages.allObjects sortedArrayUsingComparator:^(NSNumber *a, NSNumber *b) { return [@([pages countForObject:b]) compare:@([pages countForObject:a])]; }])
+        if (shown++ < 14) [said appendFormat:@" | page %lu: %llx", (unsigned long)[pages countForObject:x], x.unsignedLongLongValue << 14];
+    for (NSString *part in [said componentsSeparatedByString:@" | "]) probe_log("faults: %s", part.UTF8String);
+    mach_port_deallocate(mach_task_self(), me);
+}
 void sample_threads(void) {
+    if (!access([NSHomeDirectory() stringByAppendingPathComponent:@"Documents/faults.txt"].fileSystemRepresentation, F_OK)) { sample_faults(); return; }
     enum { MOST = 6, SAMPLES = 8000, PROCESSES = 8 };
     Pieces with[PROCESSES]; int processes = 0;
     for (vm_address_t at = 0x7400000000; at < 0x7c00000000 && processes < PROCESSES;) {
