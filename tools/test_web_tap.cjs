@@ -1,9 +1,10 @@
 // What Steam's page hears of a touch: one click for a tap, nothing for a scroll, a long press, or a touch that the page used itself.
 const fs = require('node:fs'), assert = require('node:assert/strict'), vm = require('node:vm');
 const src = fs.readFileSync(process.argv[2] || 'app/steam-web.js', 'utf8');
-const from = src.indexOf('  const quiet = (w) => {');
+const from = src.indexOf('  let stops =');
+const page = {};
 const quiet = vm.runInNewContext(src.slice(from, src.indexOf('  const edits =(e, w)', from)) + '\nquiet',
-  { typed: new WeakSet(), edits: (e) => e.kind === 'text', performance: { now: () => now } });
+  { window: page, typed: new WeakSet(), edits: (e) => e.kind === 'text', performance: { now: () => now } });
 let now = 1000, corners = 0;
 const parts = [];  // [type, capture, handler]
 quiet({
@@ -48,6 +49,7 @@ assert.deepEqual(touch('button', { end: used }), ['', true, 0]);
 assert.deepEqual(touch('button', { during: () => send('scroll', {}) }), none);
 now += 1000; send('scroll', {}); now -= 950;
 assert.deepEqual(touch('button'), none);  // it stopped a list that was still moving
+assert.deepEqual(touch('button', { during: () => page.__stops() }), none);  // and so did this one, as iOS says
 assert.deepEqual(touch('button'), click);
 assert.equal(corners, 1);
 console.log('taps: ok');
