@@ -204,6 +204,7 @@
       if (!v.steamUrl?.(a[0])) browsers.get(v.browser)?.client.URL?.ExecuteSteamURL?.(a[0]);
       return;
     }
+    if (name === 'store') { v.emit('new-tab', a[0], true); return; }  // as a page that is to open, which Steam looks at first
     if (name === 'new-tab' && !v.listeners.get('new-tab')?.size) { v.tell('load', a[0]); return; }
     // With nobody to ask, the page must not wait for ever.
     if (/-dialog$/.test(name) && !v.listeners.get(name)?.size) { v.tell('answer', false); return; }

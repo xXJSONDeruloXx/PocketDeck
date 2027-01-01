@@ -5,7 +5,7 @@
 #include "BrowserView.h"
 
 extern void probe_log(const char *fmt, ...);
-extern bool shell_development(void);
+extern bool shell_development(void), shell_standalone(void);
 
 static NSMutableDictionary<NSNumber *, BrowserView *> *views;
 static UIView *parent;
@@ -163,12 +163,24 @@ static NSString *json(NSArray *a) {
     else if ([what isEqual:@"forward"]) [web goForward];
 }
 
+// Of Steam's store, only what belongs to an account or is there to read is not for sale.
+static bool sells(NSURL *u) {
+    NSString *h = u.host.lowercaseString, *p = [u.path.lowercaseString stringByAppendingString:@"/"];
+    if ([h isEqual:@"steamcommunity.com"]) return [p hasPrefix:@"/market/"];
+    if ([h isEqual:@"checkout.steampowered.com"]) return true;
+    if (![h isEqual:@"store.steampowered.com"]) return false;
+    for (NSString *fine in @[@"/account/", @"/news/", @"/login/", @"/join/", @"/phone/", @"/twofactor/", @"/parental/", @"/eula/", @"/legal/", @"/privacy_agreement/", @"/subscriber_agreement/", @"/supportmessages/"])
+        if ([p hasPrefix:fine]) return false;
+    return true;
+}
 - (void)webView:(WKWebView *)w decidePolicyForNavigationAction:(WKNavigationAction *)n decisionHandler:(void (^)(WKNavigationActionPolicy))then {
     NSURL *u = n.request.URL;
     NSString *s = u.scheme.lowercaseString;
     bool web_page = [@[@"https", @"http", @"about", @"data", @"blob"] containsObject:s];
     if ([s isEqual:@"steam"]) [self say:@"steam-url" with:@[u.absoluteString]];
     else if (!web_page) [self say:@"blocked-request" with:@[u.absoluteString]];
+    // Steam closes its store before it opens an address, but not for a link in a page that is open already. It gets that one to judge too, and says why not.
+    if (shell_standalone() && n.targetFrame.mainFrame && sells(u)) { [self say:@"store" with:@[u.absoluteString]]; then(WKNavigationActionPolicyCancel); return; }
     // An app that claims the address would take it otherwise
     then(web_page ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
 }
