@@ -262,6 +262,12 @@
   };
   function invoke(browser, name, kind, args, owner) {
     calls[name] = (calls[name] || 0) + 1;
+    // Steam has a state for a session that may not sell anything, such as Steam Link on an iPhone: its own pages then close the store.
+    if (window.__restricted && name.endsWith('RemotePlay.RegisterForRestrictedSessionChanges') && typeof args[0] === 'function') {
+      const f = args[0];
+      args = [() => f(true), ...args.slice(1)];
+      setTimeout(() => f(true), 0);
+    }
     const used = [];
     const values = args.map((a) => fromValue(a, used, owner));
     let result;
