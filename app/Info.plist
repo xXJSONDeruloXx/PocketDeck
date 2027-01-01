@@ -1,10 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
+<key>LSApplicationCategoryType</key><string>public.app-category.games</string>
+<key>LSSupportsGameMode</key><true/>
+<key>GCSupportsGameMode</key><true/>
 <key>CFBundleIdentifier</key><string>com.droiddeck.ios</string>
-<key>CFBundleName</key><string>DroidDeck</string>
-<key>CFBundleDisplayName</key><string>DroidDeck</string>
-<key>CFBundleExecutable</key><string>DroidDeck</string>
+<key>CFBundleName</key><string>PocketDeck</string>
+<key>CFBundleDisplayName</key><string>PocketDeck</string>
+<key>CFBundleExecutable</key><string>PocketDeck</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIcons</key><dict><key>CFBundlePrimaryIcon</key><dict><key>CFBundleIconFiles</key><array><string>AppIcon60x60</string></array></dict></dict>
 <key>CFBundleIcons~ipad</key><dict><key>CFBundlePrimaryIcon</key><dict><key>CFBundleIconFiles</key><array><string>AppIcon60x60</string><string>AppIcon76x76</string><string>AppIcon83.5x83.5</string></array></dict></dict>
@@ -30,6 +33,6 @@
 <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>com.droiddeck.ios</string><key>CFBundleURLSchemes</key><array><string>droiddeck</string></array></dict></array>
 <key>LSApplicationQueriesSchemes</key><array><string>stikdebug</string><string>clashmi</string></array>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/><key>NSExceptionDomains</key><dict><key>steamloopback.host</key><dict><key>NSExceptionAllowsInsecureHTTPLoads</key><true/></dict></dict></dict>
-<key>NSLocalNetworkUsageDescription</key><string>DroidDeck pairs with this iPhone to unlock itself, and Steam looks for other Steam devices on this network.</string>
+<key>NSLocalNetworkUsageDescription</key><string>PocketDeck pairs with this iPhone to unlock itself, and Steam looks for other Steam devices on this network.</string>
 <key>NSBonjourServices</key><array><string>_remotepairing-pairable-host._tcp</string></array>
 </dict></plist>

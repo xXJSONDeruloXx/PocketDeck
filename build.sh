@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# build.sh: builds build/DroidDeck.ipa, unsigned; the tool that installs it on an iPhone signs it. Works with Xcode on a Mac and with LLVM and an
+# build.sh: builds build/PocketDeck.ipa, unsigned; the tool that installs it on an iPhone signs it. Works with Xcode on a Mac and with LLVM and an
 # iPhoneOS SDK (src/sdks/*.sdk, or SDK=) elsewhere.
 #   build.sh code       only the code that dev.sh copies to the phone: build/app.dylib and build/libMacShim.dylib
 #   VERSION=1.2.3 build.sh
 #   PIECES=<library.S>  makes that library of signed pieces (pieces/) into pieces.dylib and puts Steam's loader into app.dylib. With STANDALONE=<folder> as well the result is
-#                       build/DroidDeck-appstore.ipa: the app that needs no unlock and has nothing of it, see app/pack.py. tools/check_appstore.py looks through it.
+#                       build/PocketDeck-appstore.ipa: the app that needs no unlock and has nothing of it, see app/pack.py. tools/check_appstore.py looks through it.
 #   APP_NAME=, BUNDLE_ID=  another name for the app
 set -e
 cd "$(dirname "$0")"
@@ -27,7 +27,7 @@ APP=(App CefHost WebHost BrowserView WebServer MenuPad MetalFix ValveLoad Leaks 
 SHELL_PARTS=(shell Setup OwnGames Storage ValveUpdate Unlock)                                 # the signed program
 O=build
 [ -z "$STANDALONE" ] || { [ -n "$PIECES" ] || { echo "STANDALONE needs PIECES"; exit 1; }; O=build/standalone FLAGS+=(-DPUBLIC_ONLY) SHELL_PARTS=(shell Setup OwnGames Storage ValveUpdate) APP=(${APP[@]/MetalFix/}); }  # without the unlock, and with nothing that Apple does not publish
-APP_NAME=${APP_NAME:-DroidDeck}; export APP_NAME; FLAGS+=(-DAPP_NAME="\"$APP_NAME\"")
+APP_NAME=${APP_NAME:-PocketDeck}; export APP_NAME; FLAGS+=(-DAPP_NAME="\"$APP_NAME\"")
 own() { echo "@rpath/$1$([ -z "$STANDALONE" ] && echo .dylib || echo ".framework/$1")"; }  # where one of the app's libraries is in it
 mkdir -p build $O
 [ "$(cat $O/name 2>/dev/null)" = "$APP_NAME" ] || { rm -f $O/*.o; echo "$APP_NAME" > $O/name; }
@@ -73,11 +73,11 @@ fi
 [ "$1" = code ] && exit
 
 sign() {
-  if command -v codesign >/dev/null; then codesign -f -s - --entitlements app/DroidDeck.entitlements build/DroidDeck
-  else $PY app/sign.py build/DroidDeck DroidDeck app/DroidDeck.entitlements; fi
+  if command -v codesign >/dev/null; then codesign -f -s - --entitlements app/PocketDeck.entitlements build/PocketDeck
+  else $PY app/sign.py build/PocketDeck PocketDeck app/PocketDeck.entitlements; fi
 }
 if [ -n "$STANDALONE" ]; then
-  "${CC[@]}" "${FLAGS[@]}" "${FRAMEWORKS[@]}" -Wl,-export_dynamic -Wl,-adhoc_codesign -Wl,-dead_strip $(objects "${SHELL_PARTS[@]}") -lz -o build/DroidDeck
+  "${CC[@]}" "${FLAGS[@]}" "${FRAMEWORKS[@]}" -Wl,-export_dynamic -Wl,-adhoc_codesign -Wl,-dead_strip $(objects "${SHELL_PARTS[@]}") -lz -o build/PocketDeck
   sign
   $PY app/pack.py "build/$APP_NAME-appstore.ipa" "${VERSION:-0.0.0}"
   $PY tools/check_appstore.py "build/$APP_NAME-appstore.ipa"
@@ -90,8 +90,8 @@ if [ -n "$SDK" ]; then export SDKROOT=$(cd "$SDK" && { pwd -W 2>/dev/null || pwd
 cargo build -q --release --target aarch64-apple-ios --manifest-path unlock/Cargo.toml
 RUST=(build/unlock-ios/aarch64-apple-ios/release/libunlock.a -framework Security -framework SystemConfiguration -Wl,-dead_strip -Wl,-S -Wl,-x)
 "${CC[@]}" "${FLAGS[@]}" -framework Foundation -Wl,-e,_NSExtensionMain -fapplication-extension unlock/helper.m "${RUST[@]}" -o build/UnlockHelper
-"${CC[@]}" "${FLAGS[@]}" "${FRAMEWORKS[@]}" -framework Network -Wl,-export_dynamic -Wl,-adhoc_codesign $(objects "${SHELL_PARTS[@]}") "${RUST[@]}" -lz -o build/DroidDeck
+"${CC[@]}" "${FLAGS[@]}" "${FRAMEWORKS[@]}" -framework Network -Wl,-export_dynamic -Wl,-adhoc_codesign $(objects "${SHELL_PARTS[@]}") "${RUST[@]}" -lz -o build/PocketDeck
 # Tools that install the app ask Apple for the rights that they find here. iloader gives this one by itself.
 sign
 # With Steam's signed files the package must not be mistaken for one to publish.
-$PY app/pack.py "build/DroidDeck${LOCAL_SIGNED_STEAM:+-local}.ipa" "${VERSION:-0.0.0}"
+$PY app/pack.py "build/PocketDeck${LOCAL_SIGNED_STEAM:+-local}.ipa" "${VERSION:-0.0.0}"

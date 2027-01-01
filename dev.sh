@@ -30,7 +30,7 @@ case $1 in
   login) install login ;;
   install)
     [ -n "$2" ] || bash build.sh || exit 1
-    team=$(install "${2:-build/DroidDeck.ipa}") || exit 1
+    team=$(install "${2:-build/PocketDeck.ipa}") || exit 1
     echo "com.droiddeck.ios.$team" | tee .phone-app ;;
   run) start "$2" ;;
   wait) $PY tools/jit_host.py "$B" wait ;;

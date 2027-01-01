@@ -3,6 +3,7 @@
 LOCAL_SIGNED_STEAM: a folder of tools/prepare_steam.py. Its files are Valve's, so such a package is for one's own phone only.
 STANDALONE: a folder of tools/stage_standalone.py. The app then needs no unlock and brings the code for Windows games. Their files are
 a download like the usual ones (WINDOWS_PACK, a windows-pack.json for them), and of Steam it has the list of the packages to download (STEAM_PACKAGES, a steam-packages.json of tools/pin_steam.py). DEVELOPMENT=1 keeps the ways in for tests."""
+import hashlib
 import json
 import os
 import plistlib
@@ -24,6 +25,8 @@ program = re.sub(r"[^A-Za-z0-9]", "", title)
 info.update({"CFBundleName": title, "CFBundleDisplayName": title, "CFBundleExecutable": program,
              "CFBundleIdentifier": os.environ.get("BUNDLE_ID") or info["CFBundleIdentifier"]})
 standalone = os.environ.get("STANDALONE")
+if standalone and not os.environ.get("BUNDLE_ID"):  # the usual app keeps the id of its first releases, so that an update finds its files
+    info["CFBundleIdentifier"] = "io.github.xxjsonderuloxx.pocketdeck"
 if standalone:
     if not os.environ.get("WINDOWS_PACK"):
         raise SystemExit("STANDALONE needs WINDOWS_PACK from the same stage (tools/pack_standalone.py)")
@@ -42,6 +45,15 @@ if standalone:
         path = os.path.join(standalone, name)
         if not os.path.isfile(path) or not os.path.getsize(path):
             raise SystemExit("Missing or empty STANDALONE input: " + path)
+    wanted = json.loads(windows_pack)
+    zip_path, windows_zip = os.path.join(os.path.dirname(os.environ["WINDOWS_PACK"]), wanted["urls"][0].rsplit("/", 1)[1]), None
+    if os.path.isfile(zip_path):
+        with open(zip_path, "rb") as f:
+            windows_zip = f.read()
+        if hashlib.sha256(windows_zip).hexdigest() != wanted["sha256"]:
+            raise SystemExit("Not the zip that WINDOWS_PACK names: " + zip_path)
+    elif not os.environ.get("DEVELOPMENT"):  # a development build may download it, which makes it smaller to install
+        raise SystemExit("The App Store build brings the Windows files: missing " + zip_path)
     info["DDStandalone"] = True
     if os.environ.get("DEVELOPMENT"):
         info["DDDevelopment"] = True
@@ -63,7 +75,7 @@ if standalone:
         info.update({"DTPlatformName": "iphoneos", "DTPlatformVersion": sdk, "DTPlatformBuild": sdk_build, "DTSDKName": "iphoneos" + sdk, "DTSDKBuild": sdk_build,
                      "DTXcode": major.zfill(2) + minor + patch, "DTXcodeBuild": xcode[-1], "DTCompiler": "com.apple.compilers.llvm.clang.1_0",
                      "BuildMachineOSBuild": said("sw_vers", "-buildVersion")})
-files = [os.path.join(build, n) for n in (("DroidDeck",) if standalone else ("DroidDeck", "app.dylib", "libMacShim.dylib"))]
+files = [os.path.join(build, n) for n in (("PocketDeck",) if standalone else ("PocketDeck", "app.dylib", "libMacShim.dylib"))]
 files += [os.path.join(app, n) for n in sorted(os.listdir(app)) if n.endswith(".png") or n in ("angle.metal", "unlock.js", "windows-pack.json", "DroidDeck Mobile Data.shortcut")]
 files += [os.path.join(app, "..", n) for n in ("LICENSE", "NOTICE.md")]
 if standalone:
@@ -98,6 +110,8 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=int(os.enviro
             "NSPrivacyAccessedAPITypes": [{"NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategory" + k, "NSPrivacyAccessedAPITypeReasons": v}
                                           for k, v in reasons.items()]}), 0o644)
         add("windows-pack.json", windows_pack, 0o644)
+        if windows_zip:
+            add("windows.zip", windows_zip, 0o644)
         add("steam-build.txt", steam_build, 0o644)
         def framework(path):  # the App Store takes a library only like this
             name = os.path.basename(path).removesuffix(".dylib")

@@ -1,6 +1,6 @@
 """pack_standalone.py <stage/windows of stage_standalone.py> <folder> [address of the packages]
 
-Makes the download of the app that needs no unlock: windows-signed-<hash>.zip and its windows-pack.json (WINDOWS_PACK of app/pack.py). It belongs to the
+Makes the Windows files of the app that needs no unlock: windows-signed-<hash>.zip and its windows-pack.json (WINDOWS_PACK of app/pack.py), which go into the app. It belongs to the
 app/ of the same stage, whose marks.json says where the code of exactly these files is. The same files always give the same zip."""
 import hashlib
 import json
@@ -9,7 +9,7 @@ import sys
 import zipfile
 
 stage, out = map(pathlib.Path, sys.argv[1:3])
-base = sys.argv[3] if len(sys.argv) > 3 else "https://gitlab.com/api/v4/projects/droiddeck%2FDroidDeck-iOS/packages/generic/release-files"
+base = sys.argv[3] if len(sys.argv) > 3 else "https://github.com/xXJSONDeruloXx/PocketDeck/releases/download"
 files = sorted(f for f in stage.rglob("*") if f.is_file() and f != stage / "version")
 if stage / "aarch64-windows/ntdll.dll" not in files:
     raise SystemExit(f"{stage} has no Wine")

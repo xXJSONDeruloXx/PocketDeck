@@ -39,8 +39,8 @@ if not dev:
     with open(to, "rb") as f:
         sha = hashlib.sha256(f.read()).hexdigest()
     name = "windows-" + sha[:12]
-    pack = {"urls": ["https://gitlab.com/api/v4/projects/droiddeck%%2FDroidDeck-iOS/packages/generic/release-files/%s/%s.zip" % (name, name),
-                     "https://github.com/Droid-Deck/DroidDeck-iOS/releases/download/%s/%s.zip" % (name, name)], "sha256": sha, "size": os.path.getsize(to)}
+    pack = {"urls": ["https://github.com/xXJSONDeruloXx/PocketDeck/releases/download/%s/%s.zip" % (name, name),
+                     "https://gitlab.com/api/v4/projects/droiddeck%%2FDroidDeck-iOS/packages/generic/release-files/%s/%s.zip" % (name, name)], "sha256": sha, "size": os.path.getsize(to)}
     os.replace(to, "/to/" + name + ".zip")
     with open("/app/windows-pack.json", "w", newline="\n") as f:
         f.write(json.dumps(pack, indent=1) + "\n")

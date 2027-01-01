@@ -98,8 +98,8 @@ EX void *shell_code_up_to(void *at, size_t n, size_t *most, bool fixed, void **w
 EX void *shell_code(void *at, size_t n, bool fixed, void **writable) { return shell_code_up_to(at, n, NULL, fixed, writable); }
 EX void shell_leave_debugger(void) { if (has_debugger()) ask(NULL, 0, NULL, LEAVE); }
 
-static NSString *const NOT_FOUND = @"DroidDeck can't load Steam on this iOS version yet.", *const NOT_CHANGED = @"The app was not unlocked. StikDebug is the only app known to do that so far. "
-    "Press Try again. If StikDebug has a script chosen for DroidDeck, remove it: the app brings its own.";
+static NSString *const NOT_FOUND = @"PocketDeck can't load Steam on this iOS version yet.", *const NOT_CHANGED = @"The app was not unlocked. StikDebug is the only app known to do that so far. "
+    "Press Try again. If StikDebug has a script chosen for PocketDeck, remove it: the app brings its own.";
 
 // Files that dyld gets from memory
 
@@ -283,7 +283,7 @@ EX NSString *shell_folder(NSString *name) {
 }
 NSString *shell_signed_start(UIWindow *window, NSString *valve, bool prepare) {
 #ifndef PUBLIC_ONLY
-    if (has_debugger()) return @"Close the debugger and start DroidDeck again.";
+    if (has_debugger()) return @"Close the debugger and start PocketDeck again.";
 #endif
     signed_mode = true;
     run_folder = NSBundle.mainBundle.bundlePath;

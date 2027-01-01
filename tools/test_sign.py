@@ -4,7 +4,7 @@ app = pathlib.Path(__file__).resolve().parent.parent / "app"
 sys.path.insert(0, str(app))
 import sign
 
-xml = (app / "DroidDeck.entitlements").read_bytes()
+xml = (app / "PocketDeck.entitlements").read_bytes()
 
 
 def check(path):
@@ -28,7 +28,7 @@ def check(path):
     assert plistlib.loads(blobs[5][8:]) == plistlib.loads(xml)
     directory = blobs[0]
     hashes, name, special, pages, limit = struct.unpack_from(">5I", directory, 16)
-    assert limit == start and directory[name:directory.index(b"\0", name)] == b"DroidDeck"
+    assert limit == start and directory[name:directory.index(b"\0", name)] == b"PocketDeck"
     assert pages == -(-start // 4096)
     for i in range(pages):
         page = data[i * 4096:min((i + 1) * 4096, start)]
@@ -49,6 +49,6 @@ else:
         header = struct.pack("<8I", 0xFEEDFACF, 0x100000C, 0, 2, 3, len(commands), 0, 0)
         path.write_bytes((header + commands).ljust(0x5010, b"\1"))
         for _ in range(2):
-            sign.sign(path, "DroidDeck", xml)
+            sign.sign(path, "PocketDeck", xml)
             check(path)
 print("Signature and entitlements match")

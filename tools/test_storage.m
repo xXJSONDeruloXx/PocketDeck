@@ -123,7 +123,7 @@ int main(int argc, char **argv) {
         expect(!find(@"Bad"), @"a manifest that leads elsewhere");
         expect(!find(@"Rest of Gone"), @"no rests while a game's folder is not known");
         for (NSString *n in @[@"40", @"41", @"42"]) [FM removeItemAtPath:path([NSString stringWithFormat:S @"steamapps/appmanifest_%@.acf", n]) error:nil];
-        expect(mb(find(@"Steam and DroidDeck")) == 7, @"size of what is in use");  // 4 + 1 + the layouts' 2, the clone once
+        expect(mb(find(@"Steam and PocketDeck")) == 7, @"size of what is in use");  // 4 + 1 + the layouts' 2, the clone once
         expect(!find(@"Rest of Steam Controller Configs") && find(@"Rest of Gone"), @"rests of games");
         for (NSString *n in @[@"No list", @"Unreadable"]) expect([find(n)[@"ask"] containsString:@"with any saves"], @"says that saves in the folder go too");
         expect([find(@"Game \"One\"")[@"ask"] containsString:@"saves stay"], @"says that saves stay");
