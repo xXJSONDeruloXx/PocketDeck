@@ -9,7 +9,7 @@
   }
   const CMD = {
     BrowserCreate: 3, BrowserRemove: 6, ExecuteJavaScript: 18, JSExecuteCallback: 33, JSExecutePromise: 34, JSRaiseException: 35,
-    JSRegisterMethod: 36, JSReleaseCallback: 37, PopupCreated: 43, PostURL: 45, Reload: 46, SetCookie: 56, SetLocalFileRequestMapping: 60,
+    JSRegisterMethod: 36, JSReleaseCallback: 37, PopupCreated: 43, PostURL: 45, Reload: 46, SetCookie: 56, SetForceDeviceScaleFactors: 58, SetLocalFileRequestMapping: 60, SetUIMode: 80,
     BrowserCreateResponse: 91, BrowserReady: 93, BrowserResized: 94, FinishedRequest: 102, JSMethodCall: 113, PopupHTMLWindow: 124,
     Close: 96, BringWindowToFront: 90, HideWindow: 108, ShowWindow: 139, SetForegroundWindow: 132,
   };
@@ -100,6 +100,25 @@
   const browsers = new Map(); // browser number -> { frame, client, methods, name }
   const calls = (window.__calls = {});
   const errors = (window.__errors = []);
+  // Steam's setting for the size of its interface. Steam works it out for the screen it is told of, so it is always told the same one: at its automatic
+  // size the page is as wide as the app made it, and any other size is measured against that.
+  let full, scale = 1;
+  const screenSize = () => (full ??= [innerWidth, innerHeight]);
+  const tellScreen = (id) => {
+    const [wide, tall] = screenSize();
+    send(CMD.BrowserResized, id, new Writer().int(1, id).double(2, 0).double(3, 0).double(4, wide).double(5, tall).int(6, 1)
+      .double(7, 1).double(8, 1).string(9, 'iPhone').int(10, wide).int(11, tall));
+  };
+  const setScale = (to) => {
+    const [wide, tall] = screenSize(), meta = document.querySelector?.('meta[name=viewport]');
+    to /= Math.sqrt(wide * tall / (1280 * 800));
+    if (!meta || !(to > 0.2 && to < 5) || Math.abs(to - scale) < 0.005) return;
+    const first = (meta.__first ??= Number(/initial-scale=([0-9.]+)/.exec(meta.content)[1])), zoom = (first * to).toFixed(5);
+    scale = to;
+    meta.content = `width=${Math.round(wide / to)},initial-scale=${zoom},minimum-scale=${zoom},maximum-scale=${zoom},user-scalable=no`;
+    for (const v of views.values()) v.move();
+    log(`interface at ${to.toFixed(3)} of its automatic size`);
+  };
   const screenInfo = () => ({
     nUsableLeft: 0, nUsableTop: 0, nUsableWidth: innerWidth, nUsableHeight: innerHeight,
     nFullLeft: 0, nFullTop: 0, nFullWidth: innerWidth, nFullHeight: innerHeight,
@@ -162,6 +181,7 @@
     const tell = (what, ...a) => native({ view: id, do: what, with: a });
     const v = { browser: o.parentPopupBrowserID ?? browser, tell, listeners, shown: false, bounds: null, steamUrl: null, back: false, forward: false };
     v.emit = (name, ...a) => { for (const f of [...(listeners.get(name) || [])]) try { f(...a); } catch (e) { problem(`view ${name}: ` + (e.stack || e)); } };
+    v.move = () => { if (v.bounds) tell('bounds', ...v.bounds.map((n) => n * scale), scale); };
     views.set(id, v);
     tell('create', o.strUserAgentIdentifier || 'Valve Steam Client', o.strInitialURL || 'about:blank');
     log(`view ${id} created: ${o.strName || ''}`);
@@ -184,7 +204,7 @@
       Reload: () => tell('reload'), GoBack: () => tell('back'), GoForward: () => tell('forward'),
       CanGoBackward: () => v.back, CanGoForward: () => v.forward,
       SetVisible(on) { v.shown = !!on; tell('visible', v.shown); if (!on) focus(false); watch(); },
-      SetBounds(x, y, w, h) { v.bounds = [x, y, w, h]; tell('bounds', x, y, w, h); watch(); },
+      SetBounds(x, y, w, h) { v.bounds = [x, y, w, h]; v.move(); watch(); },
       GetBounds: () => { const [x, y, width, height] = v.bounds || [0, 0, 0, 0]; return { x, y, width, height }; },
       SetFocus: (on) => focus(!!on),
       PostMessage: (name, text) => tell('message', String(name), String(text ?? '')),
@@ -363,8 +383,22 @@
       Object.defineProperty(w.screen, side, { configurable: true, get: () => (/width/i.test(side) ? innerWidth : innerHeight) });
     quiet(w);
     Object.defineProperty(w, 'devicePixelRatio', { configurable: true, get: () => 1 });  // or Steam takes pictures three times as large
-    const plain = () => { if (w.document?.documentElement) w.document.documentElement.style.webkitTextSizeAdjust = '100%'; };
+    // Chromium's ways with a finger: a list that lets touches through is still scrolled by what stands in it.
+    // WebKit passes such a list over, so it takes them (see pans), and a tap between its parts goes to what is behind, in click.
+    const sheet = w.CSSStyleSheet && new w.CSSStyleSheet();
+    sheet?.replaceSync?.(`.ReactVirtualized__Grid { animation: __pans 1ms } @keyframes __pans { from { outline-color: transparent } }
+      [data-pans] { pointer-events: auto !important } [data-pans] > * { pointer-events: none }`);
+    w.addEventListener('animationstart', (e) => {
+      if (e.animationName === '__pans' && w.getComputedStyle(e.target).pointerEvents === 'none') e.target.dataset.pans = '';
+    }, true);
+    const plain = () => {
+      if (!w.document?.documentElement) return;
+      w.document.documentElement.style.webkitTextSizeAdjust = '100%';
+      const all = w.document.adoptedStyleSheets;
+      if (sheet && all && ![...all].includes(sheet)) w.document.adoptedStyleSheets = [...all, sheet];
+    };
     plain();
+    w.addEventListener('DOMContentLoaded', plain);
     setTimeout(plain, 1000);
   };
   const newFrame = (id, layer) => {
@@ -448,7 +482,7 @@
     log(`window ${id} opened: ${name} flags ${q.get('createflags')}`);
     send(CMD.PopupHTMLWindow, parent, new Writer().int(1, parent).string(2, String(url || 'about:blank')).int(3, 0).int(4, 0)
       .int(5, wide).int(6, tall).int(7, id).int(8, 1).string(9, name || '').int(12, Number(q.get('createflags')) || 0));
-    setTimeout(() => w.postMessage('popup-created', '*'), 0);
+    setTimeout(() => { w.postMessage('popup-created', '*'); if (browsers.get(id) === b) tellScreen(id); }, 0);
     return w;
   }
 
@@ -483,6 +517,9 @@
       if (f[4]) p.reject(str(f[4]));
       else p.resolve(f[5] ? toValue(f[5][0], windowOf(f, id)) : undefined);
     },
+    // Steam takes the screen only once it knows that this is its big picture, and that can be after the window is there
+    SetUIMode() { for (const b of browsers.values()) if (!b.url) tellScreen(b.id); },
+    SetForceDeviceScaleFactors(f) { if (f[2]) setScale(new DataView(f[2][0].buffer, f[2][0].byteOffset).getFloat64(0, true)); },
     SetCookie(f) { native({ cookie: [str(f[1]), str(f[2]), str(f[3]), str(f[4]), num(f[5]), num(f[6]), num(f[7])] }); },
     JSReleaseCallback(f) { functions.delete(num(f[3])); },
     JSRaiseException(f) { problem('Steam: ' + str(f[3])); },
@@ -513,10 +550,12 @@
     // The page gets the click of a tap from here. iOS gives none for a text field, and for whatever changes under a pointer it takes the first tap for a look.
     let from, since, scrolled = 0, corner;
     const click = (e) => {
-      const f = e.target, to = e.changedTouches[0];
+      const to = e.changedTouches[0];
+      let f = e.target;
       if (!from || e.touches.length || Math.hypot(to.clientX - from.clientX, to.clientY - from.clientY) > 12) return;
       from = null;
       e.preventDefault();
+      if (f.dataset?.pans === '') f = w.document.elementsFromPoint(to.clientX, to.clientY).find((x) => x !== f) || f;
       // When what was tapped goes away, WebKit looks for what is under a mouse that it takes to be in the corner. That was Steam's search field.
       if (!corner?.isConnected) {
         corner = w.document.createElement('div');
@@ -531,7 +570,8 @@
     w.addEventListener('scroll', () => { scrolled = performance.now(); }, { capture: true, passive: true });
     w.addEventListener('touchstart', (e) => {
       since = performance.now();
-      from = e.touches.length === 1 && since - scrolled > 100 ? e.touches[0] : null;  // a touch that stops a list is no tap
+      const { clientX, clientY } = e.touches[0];  // WebKit moves the touch itself along with the finger
+      from = e.touches.length === 1 && since - scrolled > 100 ? { clientX, clientY } : null;  // a touch that stops a list is no tap
     }, { capture: true, passive: true });
     w.addEventListener('touchstart', (e) => { if (e.defaultPrevented) from = null; }, { passive: true });
     w.addEventListener('touchend', (e) => { if (edits(e.target, w)) click(e); }, { capture: true, passive: false });
