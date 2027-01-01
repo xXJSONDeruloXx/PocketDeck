@@ -11,7 +11,7 @@
 #include <sys/socket.h>
 
 extern void probe_log(const char *fmt, ...);
-extern bool shell_development(void);
+extern bool shell_development(void), shell_standalone(void);
 extern void *valve_at(const char *library, uint64_t offset);  // ValveLoad.m
 extern NSString *steam_page_script(void);                     // CefHost.m
 extern bool steam_page_said(const char *text, size_t n);
@@ -432,7 +432,7 @@ void web_host_start(UIView *in, NSString *folder) {
         NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0];
         NSString *side = (shell_development() ? [NSString stringWithContentsOfFile:[documents stringByAppendingPathComponent:@"dev/steam-web.js"] encoding:NSUTF8StringEncoding error:nil] : nil) ?: @(steam_web_js);
         NSData *own = [NSJSONSerialization dataWithJSONObject:@[steam_page_script()] options:0 error:nil];
-        NSString *before = [NSString stringWithFormat:@"window.__own=%@[0];", [[NSString alloc] initWithData:own encoding:NSUTF8StringEncoding]];
+        NSString *before = [NSString stringWithFormat:@"window.__own=%@[0];window.__restricted=%d;", [[NSString alloc] initWithData:own encoding:NSUTF8StringEncoding], shell_standalone()];
         [c.userContentController addUserScript:[[WKUserScript alloc] initWithSource:before injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
         [c.userContentController addUserScript:[[WKUserScript alloc] initWithSource:side injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO]];
         CGSize s = UIScreen.mainScreen.bounds.size;
