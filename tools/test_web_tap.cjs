@@ -31,7 +31,8 @@ const touch = (kind, { wait = 100, move = 0, start, end, during, fingers = 1 } =
   now += wait;
   during?.();
   now += 1;
-  const e = send('touchend', { target, touches: [], changedTouches: [{ clientX: 50 + move, clientY: 50 }] }, end);
+  at.clientX += move;  // as WebKit does: it is the same touch all along
+  const e = send('touchend', { target, touches: [], changedTouches: [at] }, end);
   return [target.heard.join(' '), !!e.defaultPrevented, target.focused];
 };
 const click = ['mousedown mouseup click', true, 1], none = ['', false, 0], used = (e) => e.preventDefault();

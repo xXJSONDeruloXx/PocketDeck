@@ -17,6 +17,15 @@ static NSSet<NSString *> *trusted;
 __asm__(".section __TEXT,__const\n.globl _site_js\n_site_js:\n.incbin \"app/site.js\"\n.byte 0\n.text\n");
 extern const char site_js[];
 
+@interface SitePages : WKWebView
+@end
+@implementation SitePages
+- (UIView *)hitTest:(CGPoint)p withEvent:(UIEvent *)e {
+    scroll_as_steam(self);
+    return [super hitTest:p withEvent:e];
+}
+@end
+
 @interface BrowserView () <WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler>
 @end
 @implementation BrowserView {
@@ -57,13 +66,13 @@ static NSString *json(NSArray *a) {
     c.allowsInlineMediaPlayback = YES;
     c.defaultWebpagePreferences.preferredContentMode = WKContentModeMobile;  // the other one ignores the viewport
     [c.userContentController addScriptMessageHandler:self name:@"view"];
-    web = [[WKWebView alloc] initWithFrame:CGRectZero configuration:c];
+    web = [[SitePages alloc] initWithFrame:CGRectZero configuration:c];
     // Valve's own form, with the browser it really is
     web.customUserAgent = [NSString stringWithFormat:@"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7; %@/default/0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/%ld.0 Safari/605.1.15",
         agent, (long)NSProcessInfo.processInfo.operatingSystemVersion.majorVersion];
     web.navigationDelegate = self; web.UIDelegate = self;
     web.hidden = YES;
-    [self width:parent.bounds.size.width];
+    [self width:parent.bounds.size.width larger:1];
     web.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
     if (@available(iOS 16.4, *)) web.inspectable = shell_development();
     web.opaque = NO; web.backgroundColor = web.scrollView.backgroundColor = [UIColor colorWithRed:.09 green:.11 blue:.14 alpha:1];  // until a page has painted
@@ -113,22 +122,25 @@ static NSString *json(NSArray *a) {
     for (NSString *d in trusted) if ([u.scheme isEqual:@"https"] && ([u.host isEqual:d] || [u.host hasSuffix:[@"." stringByAppendingString:d]])) return true;
     return false;
 }
-- (void)width:(CGFloat)w {
+// At another size of Steam's interface the site is as much larger as Steam's own pages
+- (void)width:(CGFloat)w larger:(CGFloat)by {
+    CGFloat zoom = page_scale * by;
+    w /= by;
     if (w == page_width) return;
     page_width = w;
     NSString *page = [[[@(site_js) stringByReplacingOccurrencesOfString:@"TRUSTED" withString:json(trusted.allObjects)]
-        stringByReplacingOccurrencesOfString:@"WIDE" withString:@(lround(w)).stringValue] stringByReplacingOccurrencesOfString:@"SCALE" withString:[NSString stringWithFormat:@"%.5f", page_scale]];
+        stringByReplacingOccurrencesOfString:@"WIDE" withString:@(lround(w)).stringValue] stringByReplacingOccurrencesOfString:@"SCALE" withString:[NSString stringWithFormat:@"%.5f", zoom]];
     WKUserContentController *c = web.configuration.userContentController;
     [c removeAllUserScripts];
     [c addUserScript:[[WKUserScript alloc] initWithSource:page injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO]];
-    [self run:@"__wide" with:@[@(lround(w))]];
+    [self run:@"__wide" with:@[@(lround(w)), @(zoom)]];
 }
 - (void)place:(NSArray<NSNumber *> *)b {
     CGFloat w = b[2].doubleValue, h = b[3].doubleValue;
     // As the view with Steam's pages: as large as it is seen, or its layers take ten times the memory
     web.transform = CGAffineTransformIdentity;
     web.bounds = CGRectMake(0, 0, w * page_scale, h * page_scale);
-    if (w > 0) [self width:w];
+    if (w > 0) [self width:w larger:b[4].doubleValue];
     web.transform = CGAffineTransformMakeScale(1 / page_scale, 1 / page_scale);
     web.center = CGPointMake(b[0].doubleValue + w / 2, b[1].doubleValue + h / 2);
 }

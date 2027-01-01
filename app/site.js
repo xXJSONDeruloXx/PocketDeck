@@ -31,9 +31,9 @@
   }, { capture: true, passive: false });
   if (self !== top) return;
   // Steam's screen is wider than the phone's: the page is laid out for the place it has there, and seen smaller.
-  let wide = WIDE;
+  let wide = WIDE, zoom = SCALE;
   const fit = () => {
-    const text = `width=${wide},initial-scale=SCALE,minimum-scale=SCALE,maximum-scale=SCALE,user-scalable=no`;
+    const text = `width=${wide},initial-scale=${zoom},minimum-scale=${zoom},maximum-scale=${zoom},user-scalable=no`;
     let all = document.querySelectorAll('meta[name=viewport i]');
     if (!all.length && document.documentElement) { const m = document.createElement('meta'); m.name = 'viewport'; (document.head || document.documentElement).append(m); all = [m]; }
     for (const m of all) if (m.content !== text) m.content = text;
@@ -41,7 +41,7 @@
   fit();
   addEventListener('DOMContentLoaded', () => { document.documentElement.style.webkitTextSizeAdjust = '100%'; });
   new MutationObserver((l) => { if (l.some((m) => [...m.addedNodes].some((n) => n.nodeName === 'META' || n.nodeName === 'HEAD'))) fit(); }).observe(document, { childList: true, subtree: true });
-  Object.defineProperty(window, '__wide', { value: (w) => { wide = w; fit(); } });
+  Object.defineProperty(window, '__wide', { value: (w, z) => { wide = w; zoom = z; fit(); } });
   let typing = false;
   for (const t of ['keydown', 'keypress', 'keyup', 'beforeinput'])
     addEventListener(t, (e) => { if (e.isTrusted && !typing) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
