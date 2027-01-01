@@ -1,11 +1,11 @@
-# DroidDeck for iOS
+# PocketDeck for iOS
 
 [![Opening the app, playing Thumper from Steam and quitting it from Steam's menu](docs/demo.webp)](docs/demo.mp4)
 
 <sub>Recorded on an iPhone 15 Plus, with waits cut short. A PC unlocked the app here in place of StikDebug. [Sharper video](docs/demo.mp4)</sub>
 
 Runs your Steam library on an iPhone, without a jailbreak and without streaming, as [DroidDeck](https://gitlab.com/droiddeck/DroidDeck) does on Android.
-An early version: expect rough edges.
+An early version: expect rough edges. Until version 0.4.0 its name was DroidDeck for iOS; PocketDeck installs over it and keeps your games.
 
 At its first start the app downloads **Steam from Valve's servers**, checks it against Valve's hashes, and never changes it. Steam runs in
 its SteamOS mode. Windows games run on the files of the Proton that Steam downloads, with Wine's lower half, FEX and DXMT built for the iPhone and its
@@ -16,27 +16,27 @@ GPU. Both 64-bit and 32-bit games work. Nothing of Valve's is in this repository
 You need an iPhone or iPad with **iOS 26 or later** and an A15 chip or newer, about 2 GB of free space, and a free Apple ID. It is developed on an
 iPhone 15 Plus with iOS 27.3.1; no other device or version has been tried here yet.
 
-1. Get `DroidDeck.ipa` from the [releases](https://gitlab.com/droiddeck/DroidDeck-iOS/-/releases) and install it with a sideloading tool such as
+1. Get `PocketDeck.ipa` from the [releases](https://github.com/xXJSONDeruloXx/PocketDeck/releases) and install it with a sideloading tool such as
    [iloader](https://github.com/nab138/iloader) or SideStore. With a free Apple ID it has to be renewed every 7 days. Games need the app to have Apple's
    "Increased Memory Limit" right. iloader gives it; without it the app says that games can't run, and on an iPhone with less memory Steam may not start either.
    Inside LiveContainer the app doesn't start.
    If the tool asks what to do with the app's extension, keep it: that is what unlocks the app.
-2. Open DroidDeck. It downloads Steam and then guides you through what unlocks it, because iOS lets an app run code it downloaded only when a debugger has
+2. Open PocketDeck. It downloads Steam and then guides you through what unlocks it, because iOS lets an app run code it downloaded only when a debugger has
    approved that code. From iOS 27 on the app does this itself, at every start:
-   - Pair it with the iPhone once: Settings, Privacy & Security, Developer Mode, "Pair with DroidDeck".
-   - Install [Clash Mi](https://apps.apple.com/app/clash-mi/id6744321968), a free VPN app, and connect it with the profile that DroidDeck gives it. iOS
+   - Pair it with the iPhone once: Settings, Privacy & Security, Developer Mode, "Pair with PocketDeck".
+   - Install [Clash Mi](https://apps.apple.com/app/clash-mi/id6744321968), a free VPN app, and connect it with the profile that PocketDeck gives it. iOS
      accepts a debugger only from outside the iPhone, and this VPN leads from the iPhone to itself. Start Steam turns it on.
    - Without Wi-Fi, iOS refuses the unlock over mobile data. Start Steam then gives you a shortcut to add once, which switches mobile data off for about
      20 seconds at each start. After the iPhone has restarted, the first start needs Wi-Fi.
 3. Tap Start Steam. The same screen has the options, such as starting Steam as soon as the app opens.
 
-   On iOS 26, or if you prefer it, [StikDebug](https://github.com/StikDebug/StikDebug) unlocks the app instead; set it up as it explains. Start DroidDeck from
+   On iOS 26, or if you prefer it, [StikDebug](https://github.com/StikDebug/StikDebug) unlocks the app instead; set it up as it explains. Start PocketDeck from
    its own icon, not from StikDebug's list, and choose no script for it there: the app brings its own. Other stores' ways to turn on JIT are not known to work.
 
-If the app or a game can't start, it says so. "Share the log" there has what an [issue](https://gitlab.com/droiddeck/DroidDeck-iOS/-/work_items) needs.
+If the app or a game can't start, it says so. "Share the log" there has what an [issue](https://github.com/xXJSONDeruloXx/PocketDeck/issues) needs.
 Your Steam login name and number are taken out of it.
-After a crash with no such message, open DroidDeck again and press Share under Help before you start Steam. If the whole app closed, add the newest report
-that starts with `DroidDeck-` from Settings > Privacy & Security > Analytics & Improvements > Analytics Data.
+After a crash with no such message, open PocketDeck again and press Share under Help before you start Steam. If the whole app closed, add the newest report
+that starts with `PocketDeck-` from Settings > Privacy & Security > Analytics & Improvements > Analytics Data.
 
 Windows games that are not from Steam: "Add a game" on the same screen copies a game's folder from the Files app, which also shows connected drives. The game
 is in your Steam library at the next start, and "Remove" deletes it again.
@@ -99,11 +99,11 @@ Metal 4 (iOS 26, A14 or newer), which games that use Vulkan get too. OpenGL goes
 
 ## Building
 
-`build.sh` makes `build/DroidDeck.ipa`, unsigned. It works on a Mac with Xcode, and on Linux or Windows with LLVM (`LLVM` names its `bin` folder) and an iPhoneOS SDK in `src/sdks`. It needs Rust with
+`build.sh` makes `build/PocketDeck.ipa`, unsigned. It works on a Mac with Xcode, and on Linux or Windows with LLVM (`LLVM` names its `bin` folder) and an iPhoneOS SDK in `src/sdks`. It needs Rust with
 the target `aarch64-apple-ios`. `.github/workflows/build.yml` does the same on GitHub.
 
-`wine/make.sh` builds Wine in Docker and packs our part of it. The zip goes into the GitLab packages of this project, from where the app
-downloads it when it is set up, and into a GitHub release as the fallback. `app/windows-pack.json`, which says where it is and what its hash is, goes into a commit.
+`wine/make.sh` builds Wine in Docker and packs our part of it. The zip goes into a release of its own here, from where the app
+downloads it when it is set up. `app/windows-pack.json`, which says where it is and what its hash is, goes into a commit.
 
 ```sh
 bash wine/make.sh sync                                                          # once: the sources
@@ -121,7 +121,7 @@ With an iPhone on USB, `dev.sh` signs and installs the app, and after that repla
 
 ```sh
 bash dev.sh login      # once: sign in with an Apple ID; a free one will do
-bash dev.sh install    # build, sign and install; or an IPA: bash dev.sh install DroidDeck.ipa
+bash dev.sh install    # build, sign and install; or an IPA: bash dev.sh install PocketDeck.ipa
 bash dev.sh            # build, copy, start unlocked from the PC, show the log
 bash dev.sh wait       # unlock from the PC when the app is opened by its icon
 bash dev.sh windows    # copy a newly built Wine
@@ -143,6 +143,6 @@ bash dev.sh clean      # back to what the app came with
 
 ## License
 
-GPL-3.0, like DroidDeck. The app's helper is built on [idevice](https://github.com/jkcoxson/idevice) (MIT). The part of Wine in a release contains Wine (LGPL-2.1), FEX (MIT), DXMT, bcdec (MIT), Mesa (MIT), MoltenVK (Apache-2.0), FFmpeg (LGPL-2.1),
+GPL-3.0, like PocketDeck. The app's helper is built on [idevice](https://github.com/jkcoxson/idevice) (MIT). The part of Wine in a release contains Wine (LGPL-2.1), FEX (MIT), DXMT, bcdec (MIT), Mesa (MIT), MoltenVK (Apache-2.0), FFmpeg (LGPL-2.1),
 GnuTLS (LGPL-2.1) and Mozilla's list of certificate authorities (MPL-2.0) under their own licenses; `wine/make.sh` fetches the source of each.
 `NOTICE.md` has those of MangoHud and of what comes from gamescope. Steam is Valve's and comes under Valve's terms. This project has no connection to Valve or Apple.

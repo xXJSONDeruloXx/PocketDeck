@@ -1,6 +1,6 @@
 # Steam without a JIT unlock
 
-> **Highly experimental, and for developers.** The unlock is how DroidDeck is meant to be used: it runs more games, and faster. The releases have only that.
+> **Highly experimental, and for developers.** The unlock is how PocketDeck is meant to be used: it runs more games, and faster. The releases have only that.
 
 A personal build can start Steam, Proton's Wine and 32-bit Windows games with no debugger, no pairing and no VPN. It adds a link, **Start without JIT (highly experimental)**, under the regular start, which stays as it is.
 
@@ -42,12 +42,12 @@ With the unlock, Sonic Mania, Max Payne and Clustertruck show 60 in the same pla
 Valve's libraries become part of the package, so it is for your own phone and must not be shared. Set up [development](../README.md#building) first, with the iPhone in `.phone`, and sign with the account of the installed app.
 
 1. Run `bash dev.sh install`, open the app and let it download Steam.
-2. Run this from the repository's root. The first command restarts DroidDeck, so end any game before.
+2. Run this from the repository's root. The first command restarts PocketDeck, so end any game before.
 
 ```bash
 stage=$(./venv/Scripts/python.exe tools/prepare_steam.py)
 LOCAL_SIGNED_STEAM="$stage" bash build.sh
-bash dev.sh install build/DroidDeck-local.ipa
+bash dev.sh install build/PocketDeck-local.ipa
 ```
 
 3. Build the Windows part and put it on the phone, see [fexwasm](../fexwasm/README.md#in-the-app).

@@ -11,7 +11,7 @@
 
 typedef void (^Tell)(double part);
 extern NSString *shell_folder(NSString *name);  // shell.m
-extern bool valve_here(void), valve_download(Tell), windows_here(void), windows_download(Tell);
+extern bool valve_here(void), valve_download(Tell), windows_here(void), windows_inside(void), windows_download(Tell);
 extern bool valve_pinned_here(void), valve_download_pinned(Tell);
 extern void valve_forget(void);
 extern NSString *valve_use(NSString *steam), *shell_start(UIWindow *, NSString *valve);
@@ -37,8 +37,8 @@ static bool signed_client(void) { return [NSBundle.mainBundle pathForResource:@"
 #define SAVED NSUserDefaults.standardUserDefaults
 #ifndef PUBLIC_ONLY
 static NSString *const STIKDEBUG_PAGE = @"https://github.com/StikDebug/StikDebug", *const VPN_PAGE = @"https://apps.apple.com/app/clash-mi/id6744321968";
-static NSString *const VPN_PROFILE = @"clashmi://install-config?url=https%3A%2F%2Fgitlab.com%2Fdroiddeck%2FDroidDeck-iOS%2F-%2Fraw%2Fmain%2Fapp%2Floopback.yaml&name=DroidDeck.yaml";
-static NSString *const NOT_PAIRED = @"The iPhone does not know DroidDeck any more. Pair it again.";
+static NSString *const VPN_PROFILE = @"clashmi://install-config?url=https%3A%2F%2Fraw.githubusercontent.com%2FxXJSONDeruloXx%2FPocketDeck%2Fmain%2Fapp%2Floopback.yaml&name=PocketDeck.yaml";
+static NSString *const NOT_PAIRED = @"The iPhone does not know PocketDeck any more. Pair it again.";
 #endif
 #ifndef PUBLIC_ONLY
 static void open_page(NSString *url) { [UIApplication.sharedApplication openURL:[NSURL URLWithString:url] options:@{} completionHandler:nil]; }
@@ -344,7 +344,7 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
 #ifndef PUBLIC_ONLY
     [self added];
     if (self.connecting) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-        if (self.connecting && UIApplication.sharedApplication.applicationState == UIApplicationStateActive) [self wayFailed:@"The VPN is still off. Connect it in Clash Mi, with the profile DroidDeck.yaml."];
+        if (self.connecting && UIApplication.sharedApplication.applicationState == UIApplicationStateActive) [self wayFailed:@"The VPN is still off. Connect it in Clash Mi, with the profile PocketDeck.yaml."];
     });
     [self look];
 #endif
@@ -469,18 +469,18 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
 }
 #ifndef PUBLIC_ONLY
 - (void)drawPair {
-    [self head:1 picture:@"link" title:@"Pair with this iPhone" why:@"iOS lets Steam run only if DroidDeck may unlock itself. You do this once."];
+    [self head:1 picture:@"link" title:@"Pair with this iPhone" why:@"iOS lets Steam run only if PocketDeck may unlock itself. You do this once."];
     [self add:card(@[step(1, @"Open Settings with the button below", @"Allow the local network if iOS asks", false),
                      step(2, @"Go to Privacy & Security, then Developer Mode", nil, false),
-                     step(3, @"Tap Pair with DroidDeck", @"Then come back here", false)]) space:12];
+                     step(3, @"Tap Pair with PocketDeck", @"Then come back here", false)]) space:12];
     [self.bottom addArrangedSubview:[self button:@"Open Settings" does:^{ [self pair]; }]];
     [self.bottom addArrangedSubview:[self link:@"Use StikDebug instead" does:^{ [self useOwn:false]; }]];
 }
 - (void)drawVPN:(bool)app profile:(bool)profile {
     [self head:2 picture:@"arrow.trianglehead.2.clockwise.rotate.90" title:@"Turn on the VPN" why:@"iOS takes the unlock only from outside the iPhone. A free VPN app leads there and straight back. The rest of your traffic goes its usual way."];
     [self add:card(@[step(1, @"Install Clash Mi", @"Free, from the App Store", app),
-                     step(2, @"Add the DroidDeck profile", @"In Clash Mi, tap ✓ at the top right to save it", app && profile),
-                     step(3, @"Select DroidDeck.yaml and connect", @"Allow the VPN, then come back here", false)]) space:12];
+                     step(2, @"Add the PocketDeck profile", @"In Clash Mi, tap ✓ at the top right to save it", app && profile),
+                     step(3, @"Select PocketDeck.yaml and connect", @"Allow the VPN, then come back here", false)]) space:12];
     [self.bottom addArrangedSubview:[self button:!app ? @"Get Clash Mi" : !profile ? @"Add the profile" : @"Open Clash Mi" does:^{
         if (!app) open_page(VPN_PAGE);
         else if (!profile) [self addProfile];
@@ -490,7 +490,7 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
                                                    : [self link:@"Use StikDebug instead" does:^{ [self useOwn:false]; }]];
 }
 - (void)drawStikDebug {
-    [self head:1 picture:@"lock.open" title:@"Install StikDebug" why:@"iOS lets Steam run only if something unlocks DroidDeck. StikDebug, a free app, does it at every start."];
+    [self head:1 picture:@"lock.open" title:@"Install StikDebug" why:@"iOS lets Steam run only if something unlocks PocketDeck. StikDebug, a free app, does it at every start."];
     [self add:card(@[step(1, @"Install StikDebug", @"Its page explains how", false), step(2, @"Set it up, with its VPN", nil, false), step(3, @"Come back here", nil, false)]) space:12];
     [self.bottom addArrangedSubview:[self button:@"Get StikDebug" does:^{ open_page(STIKDEBUG_PAGE); }]];
     if (unlock_possible()) [self.bottom addArrangedSubview:[self link:@"Set up without StikDebug" does:^{ [self useOwn:true]; }]];
@@ -546,7 +546,7 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
         : off && !unlock_vpn() ? row(symbol(@"lock.open", 20, BLUE), @"The VPN is off", @"Start Steam opens Clash Mi and connects it. Then come back here.", nil)
         : off && mobile && !shortcut ? row(symbol(@"plus.circle.fill", 20, BLUE), @"Without Wi-Fi, one thing to add", @"Start Steam gives you a shortcut that switches mobile data off for about 20 seconds. Tap Shortcuts, then Add Shortcut, and come back.", nil)
         : off && mobile ? row(symbol(@"checkmark.circle.fill", 20, GOOD), @"Ready", @"Mobile data goes off for about 20 seconds when Steam starts", nil)
-        : off ? row(symbol(@"exclamationmark.circle.fill", 20, AMBER), @"The VPN does not lead back to the iPhone", @"Select DroidDeck.yaml in Clash Mi and connect again.", nil)
+        : off ? row(symbol(@"exclamationmark.circle.fill", 20, AMBER), @"The VPN does not lead back to the iPhone", @"Select PocketDeck.yaml in Clash Mi and connect again.", nil)
         : self.vpn == 1 ? row(symbol(@"checkmark.circle.fill", 20, GOOD), @"Ready", @"The VPN is on", nil)
         : row(symbol(@"circle.dotted", 20, SOFT), @"Looking for the VPN", nil, nil);
     if (!shell_standalone()) [self add:card(@[state]) space:12];
@@ -562,7 +562,7 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
             a.state = yes == own ? UIMenuElementStateOn : UIMenuElementStateOff;
             return a;
         };
-        [start addObject:row(nil, @"Unlocked by", nil, menu(@[way(@"DroidDeck", true), way(@"StikDebug", false)]))];
+        [start addObject:row(nil, @"Unlocked by", nil, menu(@[way(@"PocketDeck", true), way(@"StikDebug", false)]))];
     }
 #endif
     [self add:card(start) space:12];
@@ -777,7 +777,7 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
         if (outcome == UNLOCK_NOT_REACHED) self.vpn = 0;
         if (outcome == UNLOCK_NOT_PAIRED) unlock_forget();
         [self stop:outcome == UNLOCK_NOT_PAIRED ? NOT_PAIRED
-            : outcome == UNLOCK_NOT_REACHED ? @"The VPN does not lead back to the iPhone. Open Clash Mi and check that DroidDeck.yaml is selected."
+            : outcome == UNLOCK_NOT_REACHED ? @"The VPN does not lead back to the iPhone. Open Clash Mi and check that PocketDeck.yaml is selected."
             : outcome == UNLOCK_NEEDS_IMAGE && offline ? @"After the iPhone has restarted, the first unlock needs the internet. Do it once on Wi-Fi."
             : outcome == UNLOCK_NEEDS_IMAGE ? @"Apple's developer image could not be downloaded. Check the internet connection."
             : outcome == UNLOCK_FAILED ? [NSString stringWithFormat:@"The app could not unlock itself.\n%s", shell_last_note()] : nil];
@@ -809,7 +809,7 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
     [self refresh];
     UIApplication.sharedApplication.idleTimerDisabled = YES;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        const double wine = windows_here() ? 0 : shell_standalone() ? valve_pinned_here() ? 1 : .25 : valve_here() ? 1 : .14;  // its part of all that is to come
+        const double wine = windows_here() ? 0 : shell_standalone() ? valve_pinned_here() ? 1 : windows_inside() ? .02 : .25 : valve_here() ? 1 : .14;  // its part of all that is to come
         Tell tell = ^(double part) { dispatch_async(dispatch_get_main_queue(), ^{
             [self.bar setProgress:part animated:YES];
             self.amount.text = part < .999 ? [NSString stringWithFormat:@"Downloading, %.0f%%", part * 100] : @"Unpacking";
@@ -821,7 +821,8 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
             self.downloadingSigned = false;
             self.busy = false;
             UIApplication.sharedApplication.idleTimerDisabled = NO;
-            self.problem = !windows ? @"Wine could not be downloaded. Check the internet connection and the free space, and try again."
+            self.problem = !windows && windows_inside() ? @"The part for Windows games could not be unpacked. Free some space on this iPhone and try again."
+                : !windows ? @"Wine could not be downloaded. Check the internet connection and the free space, and try again."
                 : !steam ? @"Steam could not be downloaded. Check the internet connection and try again; what is there already is kept." : nil;
             [self refresh];
         });
@@ -834,7 +835,7 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
     NSData *script = [NSData dataWithContentsOfFile:[NSBundle.mainBundle pathForResource:@"unlock" ofType:@"js"]];
     NSString *code = [[[script base64EncodedStringWithOptions:0] stringByReplacingOccurrencesOfString:@"+" withString:@"-"] stringByReplacingOccurrencesOfString:@"/" withString:@"_"];
     code = [code stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"="]];
-    NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"stikdebug://enable-jit?bundle-id=%@&pid=%d&script-name=DroidDeck&script-data=%@", NSBundle.mainBundle.bundleIdentifier, getpid(), code]];
+    NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"stikdebug://enable-jit?bundle-id=%@&pid=%d&script-name=PocketDeck&script-data=%@", NSBundle.mainBundle.bundleIdentifier, getpid(), code]];
     self.doing.text = @"Waiting for StikDebug";
     [UIApplication.sharedApplication openURL:url options:@{} completionHandler:^(BOOL opened) {
         if (!opened) [self stop:@"StikDebug did not open."];

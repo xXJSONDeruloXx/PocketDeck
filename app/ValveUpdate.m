@@ -400,7 +400,7 @@ NSString *valve_use(NSString *steam) {
 }
 
 // Our part of Wine, which runs Windows games: windows-pack.json says where it is and what its hash is. It is downloaded once for every new one. In the app itself
-// it made virus scanners on PCs, which know few of Wine's files, take the whole app away from those who install it from there.
+// it made virus scanners on PCs, which know few of Wine's files, take the whole app away from those who install it from there. The App Store build brings it.
 #import "WindowsFolder.h"
 extern bool shell_standalone(void), shell_development(void);
 static NSString *windows_folder(void) { return shell_standalone() ? signed_windows() : classic_windows(); }
@@ -422,6 +422,8 @@ static bool wine_files(NSString *dir) {
             !S_ISREG(st.st_mode) || st.st_size <= 0) return false;
     return true;
 }
+static NSString *windows_zip(void) { return [NSBundle.mainBundle pathForResource:@"windows" ofType:@"zip"]; }
+bool windows_inside(void) { return windows_zip() != nil; }
 bool windows_here(void) {
     NSString *mark = [NSString stringWithContentsOfFile:[windows_folder() stringByAppendingPathComponent:@"version"] encoding:NSUTF8StringEncoding error:nil];
     return (shell_development() && [mark isEqual:@"dev"]) || ([mark isEqual:windows_pack()[@"sha256"]] && wine_files(windows_folder()));
@@ -440,9 +442,9 @@ bool windows_download(Tell tell) {
         if (![url isKindOfClass:NSString.class] || ![[NSURL URLWithString:url].scheme.lowercaseString isEqual:@"https"]) return false;
     if (![hash isKindOfClass:NSString.class] || hash.length != 64 ||
         ![size isKindOfClass:NSNumber.class] || size.longLongValue <= 0) return false;
-    NSData *d = nil;
-    bool ok = false;
-    for (NSString *url in urls) {
+    NSData *d = windows_inside() ? [NSData dataWithContentsOfFile:windows_zip() options:NSDataReadingMappedIfSafe error:nil] : nil;
+    bool ok = d && d.length == size.unsignedLongLongValue && [sha256(d) isEqual:hash];
+    if (!windows_inside()) for (NSString *url in urls) {
         d = fetch(url, zip, size.doubleValue, tell);
         ok = d && d.length == size.unsignedLongLongValue && [sha256(d) isEqual:hash];
         if (ok) break;

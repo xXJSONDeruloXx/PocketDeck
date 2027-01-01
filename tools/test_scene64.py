@@ -5,8 +5,8 @@ import plistlib,sys,subprocess,zipfile
 if not sys.argv[1:]: raise SystemExit("pass build directories")
 for name in sys.argv[1:]:
     path=Path(name)
-    with zipfile.ZipFile(path/'DroidDeck.ipa') as archive:
-        app='Payload/DroidDeck.app/'
+    with zipfile.ZipFile(path/'PocketDeck.ipa') as archive:
+        app='Payload/PocketDeck.app/'
         info=plistlib.loads(archive.read(app+'Info.plist'))
         scene=info['UIApplicationSceneManifest']
         assert scene['UIApplicationSupportsMultipleScenes'] is False

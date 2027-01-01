@@ -1,9 +1,10 @@
+# Builds PocketDeck.ipa on Linux. A tag v1.2.3 also becomes a release, with the tag's message as its notes.
 name: Build
 on:
   push:
     branches: [main]
     tags: ["v*"]
-    paths-ignore: ["**.md", "tools/**"]
+    paths-ignore: ["**.md", "docs/**"]
   pull_request:
   workflow_dispatch:
 permissions:
@@ -12,28 +13,35 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 jobs:
-  pack-test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - run: python3 tools/test_driver_stamp.py
-      - run: python3 tools/test_sign.py
   ipa:
-    runs-on: macos-15-intel
-    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    container: rust:1-trixie
+    timeout-minutes: 30
+    env:
+      # theos/sdks, the commit that has been used for the releases so far
+      SDKS: 0222fd5413cf4b9af096f37b4621afa2688572f7
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
-      - run: rustup target add aarch64-apple-ios
-      - name: Build
-        env:
-          BUILD_NUMBER: ${{ github.run_number }}
+      - name: Tools
         run: |
-          case $GITHUB_REF in refs/tags/v*) export VERSION=${GITHUB_REF_NAME#v} ;; esac
+          apt-get update -qq && apt-get install -y -qq --no-install-recommends clang lld llvm python3 >/dev/null
+          rustup target add aarch64-apple-ios
+          git clone -q --filter=blob:none --no-checkout https://github.com/theos/sdks src/sdks
+          git -C src/sdks sparse-checkout set iPhoneOS16.5.sdk && git -C src/sdks checkout -q "$SDKS"
+      - name: Build
+        run: |
+          # 0.4.1 has the build number 401.
+          case $GITHUB_REF in refs/tags/v*) export VERSION=${GITHUB_REF_NAME#v}; IFS=. read -r a b c <<< "$VERSION"; export BUILD_NUMBER=$((a * 10000 + b * 100 + c)) ;; esac
           bash build.sh
+          for t in driver_stamp sign standalone_manifest; do python3 tools/test_$t.py; done
+          sha256sum build/PocketDeck.ipa
       - uses: actions/upload-artifact@v7
         with:
-          name: DroidDeck
-          path: build/DroidDeck.ipa
+          name: PocketDeck
+          path: build/PocketDeck.ipa
           if-no-files-found: error
   release:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -45,10 +53,15 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          name: DroidDeck
+          name: PocketDeck
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "DroidDeck ${GITHUB_REF_NAME#v}" --generate-notes
-          gh release upload "$GITHUB_REF_NAME" DroidDeck.ipa --clobber
+          # The checkout has the commit of the tag, not its message.
+          git fetch -q --force origin "$GITHUB_REF:$GITHUB_REF"
+          git tag -l --format='%(contents)' "$GITHUB_REF_NAME" > notes.md
+          # A draft until the app is in it, so that the newest release never lacks its download.
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "PocketDeck $GITHUB_REF_NAME" --notes-file notes.md
+          gh release upload "$GITHUB_REF_NAME" PocketDeck.ipa --clobber
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest

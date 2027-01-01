@@ -1,4 +1,7 @@
-# Software by others in DroidDeck
+# Software by others in PocketDeck
+
+PocketDeck was DroidDeck for iOS until version 0.4.0. It is by the [DroidDeck](https://gitlab.com/droiddeck/DroidDeck) contributors and its own, and the history here
+has all of them.
 
 README.md names the parts of Proton, Wine and the libraries that wine/make.sh fetches. What follows is in the app's own code.
 MangoHud also holds two fonts: Unispace by Typodermic Fonts, and Fork Awesome (https://github.com/ForkAwesome/Fork-Awesome) under the SIL Open Font License 1.1.

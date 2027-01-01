@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Check packaging with inert fixtures. No downloads, signing or device."""
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -19,7 +20,7 @@ class Manifest(unittest.TestCase):
         app.mkdir()
         for name in ("Info.plist", "pack.py", "windows-pack.json"):
             shutil.copyfile(Path(__file__).resolve().parents[1] / "app" / name, app / name)
-        for name in ("LICENSE", "NOTICE.md", "build/DroidDeck", "build/app.dylib",
+        for name in ("LICENSE", "NOTICE.md", "build/PocketDeck", "build/app.dylib",
                      "build/libMacShim.dylib", "build/pieces.dylib", "build/UnlockHelper"):
             path = self.root / name
             path.parent.mkdir(exist_ok=True)
@@ -42,7 +43,7 @@ class Manifest(unittest.TestCase):
                               cwd=self.root, env=options, capture_output=True, text=True)
 
     def manifest(self):
-        name = "Payload/DroidDeck.app/windows-pack.json"
+        name = "Payload/PocketDeck.app/windows-pack.json"
         with zipfile.ZipFile(self.archive) as z:
             self.assertEqual(z.namelist().count(name), 1)
             return z.read(name)
@@ -90,16 +91,30 @@ class Manifest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.manifest(), self.classic)
 
-    def test_explicit(self):
-        data = json.dumps(dict(size=1, sha256="1" * 64, urls=["https://example.invalid/test.zip"])).encode()
+    def special(self, sha):
+        data = json.dumps(dict(size=4, sha256=sha, urls=["https://example.invalid/test-part.zip"])).encode()
         (self.root / "special.json").write_bytes(data)
+        return data
+
+    def test_explicit(self):
+        data = self.special(hashlib.sha256(b"part").hexdigest())
+        (self.root / "test-part.zip").write_bytes(b"part")
         result = self.pack(**self.config, WINDOWS_PACK="special.json")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.manifest(), data)
         with zipfile.ZipFile(self.archive) as z:
-            root = "Payload/DroidDeck.app/"
+            root = "Payload/PocketDeck.app/"
+            self.assertEqual(z.read(root + "windows.zip"), b"part")
             self.assertEqual(z.read(root + "steam-build.txt"), b"1")
             self.assertEqual(z.read(root + "Frameworks/arm64ec.framework/arm64ec"), b"fixture")
+
+    def test_windows_files(self):
+        self.special("1" * 64)
+        self.assertIn("missing", self.pack(**self.config, WINDOWS_PACK="special.json").stderr)
+        result = self.pack(**self.config, WINDOWS_PACK="special.json", DEVELOPMENT="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        (self.root / "test-part.zip").write_bytes(b"another")
+        self.assertIn("Not the zip", self.pack(**self.config, WINDOWS_PACK="special.json").stderr)
 
 
 if __name__ == "__main__":

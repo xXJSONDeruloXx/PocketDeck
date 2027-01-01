@@ -1,16 +1,17 @@
 # The App Store build
 
-`build/DroidDeck-appstore.ipa` runs Steam and Windows games with no unlock: no debugger, no VPN app, no pairing, no computer. It is the same source as
+`build/PocketDeck-appstore.ipa` runs Steam and Windows games with no unlock: no debugger, no VPN app, no pairing, no computer. It is the same source as
 the usual app, built with `STANDALONE` (which defines `PUBLIC_ONLY`), and none of the unlock's code is in it.
 
-| | `DroidDeck.ipa` | `DroidDeck-appstore.ipa` |
+| | `PocketDeck.ipa` | `PocketDeck-appstore.ipa` |
 |---|---|---|
 | Needs an unlock at every start | yes | no |
 | Runs code that is not signed with the app | yes, once approved | never |
 | Steam | Valve's libraries, loaded | the same files, read as data and run from signed pieces |
 | Steam's pages | Valve's Chromium | WebKit |
 | Windows games | FEX compiles them while they run | FEX picks signed pieces |
-| Wine's ARM code | downloaded | signed in the app; the files around it are downloaded |
+| Wine's ARM code | downloaded | signed in the app, which brings the files around it too |
+| Steam's store | open | closed, by Steam's own state for a session that may sell nothing |
 | Steam client | kept current | one version, whose packages `steam-packages.json` names |
 
 ## How code runs without an unlock
@@ -22,17 +23,17 @@ and the pieces jump from one to the next. An instruction without a piece of its 
 ## Building
 
 ```sh
-python tools/stage_standalone.py <stage> ...                          # what goes into the app, and what it downloads
-python tools/pack_standalone.py <stage>/windows <folder>              # the download, windows-signed-<hash>.zip, and its windows-pack.json
+python tools/stage_standalone.py <stage> ...                          # what goes into the app
+python tools/pack_standalone.py <stage>/windows <folder>              # the Windows files, windows-signed-<hash>.zip, and their windows-pack.json
 PIECES=<library.S> STANDALONE=<stage>/app STEAM_PACKAGES=<steam-packages.json> WINDOWS_PACK=<folder>/windows-pack.json bash build.sh
 ```
 
-`fexwasm/wine/make.sh` builds Wine for it, `tools/pin_steam.py` makes `steam-packages.json`. The app and the download have to come from the same stage.
+`fexwasm/wine/make.sh` builds Wine for it, `tools/pin_steam.py` makes `steam-packages.json`. The two parts have to come from the same stage.
 
 | Setting | |
 |---|---|
 | `APP_NAME` | the name on the Home Screen, in the app's texts and of the file |
-| `BUNDLE_ID` | the app's id |
+| `BUNDLE_ID` | the app's id, `io.github.xxjsonderuloxx.pocketdeck` if not set |
 | `VERSION`, `BUILD_NUMBER` | as in App Store Connect |
 | `DEVELOPMENT=1` | keeps the ways in for tests; never for a release |
 
