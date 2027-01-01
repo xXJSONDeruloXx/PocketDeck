@@ -543,6 +543,8 @@
   window.__run = (code) => { const w = own?.frame.contentWindow; if (w) run(w, code); };
   // The app reads keyboards itself, for Steam and for games: what iOS would type as well is dropped, and so is iOS's own keyboard on the screen.
   const typed = new WeakSet();
+  let stops = -Infinity;  // when a touch last stopped a gliding list
+  window.__stops = () => { stops = performance.now(); };
   const quiet = (w) => {
     for (const t of ['keydown', 'keypress', 'keyup', 'beforeinput'])
       w.addEventListener(t, (e) => { if (e.isTrusted && !typed.has(w)) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
@@ -552,7 +554,7 @@
     const click = (e) => {
       const to = e.changedTouches[0];
       let f = e.target;
-      if (!from || e.touches.length || Math.hypot(to.clientX - from.clientX, to.clientY - from.clientY) > 12) return;
+      if (!from || stops > since - 300 || e.touches.length || Math.hypot(to.clientX - from.clientX, to.clientY - from.clientY) > 12) return;
       from = null;
       e.preventDefault();
       if (f.dataset?.pans === '') f = w.document.elementsFromPoint(to.clientX, to.clientY).find((x) => x !== f) || f;

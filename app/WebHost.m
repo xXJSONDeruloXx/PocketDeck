@@ -65,24 +65,17 @@ static NSString *const HOST = @"steamloopback.host";  // where Steam's pages mus
 
 @interface WebHost : NSObject <WKScriptMessageHandler, WKNavigationDelegate>
 @end
-// Steam's own browser has neither of iOS's ways: a list does not go past its end and spring back, and it stops where the finger leaves it.
+// In Steam's own browser a list does not go past its end and spring back.
 // WebKit makes these views as the page needs them, and may set them up again, so this is done at every touch.
-@interface Lists : NSObject
-@end
-@implementation Lists
-+ (void)moved:(UIPanGestureRecognizer *)g {
-    if (g.state != UIGestureRecognizerStateEnded) return;
-    UIScrollView *s = (id)g.view;
-    dispatch_async(dispatch_get_main_queue(), ^{ if (s.decelerating) [s setContentOffset:s.contentOffset animated:NO]; });
-}
-@end
-void scroll_as_steam(UIView *in) {
+// Returns whether something in it is still gliding.
+bool scroll_as_steam(UIView *in) {
+    bool gliding = false;
     if ([in isKindOfClass:UIScrollView.class]) {
-        UIScrollView *s = (id)in;
-        s.bounces = NO;
-        [s.panGestureRecognizer addTarget:Lists.class action:@selector(moved:)];  // once, however often it is asked
+        ((UIScrollView *)in).bounces = NO;
+        gliding = ((UIScrollView *)in).decelerating;
     }
-    for (UIView *v in in.subviews) scroll_as_steam(v);
+    for (UIView *v in in.subviews) gliding |= scroll_as_steam(v);
+    return gliding;
 }
 // Steam's pages. A touch where they leave a web site uncovered is for the site, which is the next view down.
 @interface SteamPages : WKWebView
@@ -91,7 +84,8 @@ void scroll_as_steam(UIView *in) {
 - (UIView *)hitTest:(CGPoint)p withEvent:(UIEvent *)e {
     if (browser_view_at([self convertPoint:p toView:self.superview])) return nil;
     if (!self.isFirstResponder) [self becomeFirstResponder];  // as after a tap on a web site. Without it the page marks nothing as focused
-    scroll_as_steam(self);
+    // This touch stops it, and is no tap. The page can't tell: it hears of the movement late.
+    if (scroll_as_steam(self)) [self evaluateJavaScript:@"window.__stops?.()" completionHandler:nil];
     return [super hitTest:p withEvent:e];
 }
 @end
