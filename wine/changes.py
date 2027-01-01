@@ -2277,6 +2277,12 @@ swap("FEX/Source/Windows/ARM64EC/Module.cpp", [
      "    return InvalidationTracker->IsHotSMCPage(Address) || InvalidationTracker->IsAliasedCode(Address);\n"),
 ])
 
+# Mono fills its pages of code bit by bit, which is more than 64 writes a second. From then on all code of those pages checked itself at each instruction,
+# and TIS-100 took 50 seconds to start in place of 10. The programs that the rule is for write 4000 times a second.
+swap("FEX/Source/Windows/WOW64/Module.cpp", [
+    ("MADEIRA_SMC_HOT_PAGE: unset = 64", "MADEIRA_SMC_HOT_PAGE: unset = 512"),
+    ("    uint32_t HotThreshold = 64;", "    uint32_t HotThreshold = 512;"),
+])
 # iOS protects memory by 16 KB. A page of 4 KB that becomes writable takes the other three along, and the trap for writes to translated code on them is
 # gone: .NET added a page of code, and the stub it changed next ran on as it was (Stardew Valley without the unlock). The next translation sets the trap again.
 swap("FEX/Source/Windows/Common/InvalidationTracker.cpp", [
