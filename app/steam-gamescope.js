@@ -142,14 +142,20 @@
     if (now) kept.sizes[d.unAppID] = now; else delete kept.sizes[d.unAppID];
     save(); tell();
   };
+  // The size of Steam's interface, which Valve's Mac helper leaves as it is. The app sets it (app/CefHost.m).
+  let large;
+  const resize = () => {
+    const now = settingsStore.settings?.flCurrentDisplayScaleFactor;
+    if (now > 0 && now !== large) console.debug("interface-size " + (large = now));
+  };
   const ready = setInterval(() => {
     if (!window.settingsStore?.m_ClientSettings || !SteamClient.Apps) return;
     clearInterval(ready);
     const apps = SteamClient.Apps, register = apps.RegisterForAppDetails;
     apps.RegisterForAppDetails = (id, f) => register.call(apps, id, (d) => { if (d) look(d); f(d); });
     system.RegisterForSettingsChanges?.(at_night);
-    SteamClient.Settings.RegisterForSettingsChanges(() => setTimeout(() => { change(); tell(); }));
-    setInterval(() => { change(); tell(); }, 1000);
+    SteamClient.Settings.RegisterForSettingsChanges(() => setTimeout(() => { change(); tell(); resize(); }));
+    setInterval(() => { change(); tell(); resize(); }, 1000);
   }, 500);
   window.steamGamescope = { state, wanted, kept: () => kept };
 })();
