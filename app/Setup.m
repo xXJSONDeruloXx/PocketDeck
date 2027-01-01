@@ -182,9 +182,9 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
 @property(nonatomic) int vpn;  // 1 on, 0 off, -1 not known yet
 #endif
 @property(nonatomic) bool busy, copying, started, starting, asking, broken, looking;
-@property(nonatomic) bool waiting, offline, connecting;  // for the way to be free; the shortcut switches mobile data off; Clash Mi is turning on the VPN
+@property(nonatomic) bool waiting, offline, connecting, asked_again;  // for the way to be free; the shortcut switches mobile data off; Clash Mi is turning on the VPN
 @property(nonatomic) bool adding, left;  // the shortcut is being added; the app was left for that
-@property(nonatomic) int attempt;
+@property(nonatomic) int attempt, returns;
 @property(nonatomic) UIWindow *notice;
 @property(nonatomic) bool signedStart, prepare, downloadingSigned;
 @property(nonatomic) bool storage, clearing;  // its page is open; something is being deleted
@@ -343,8 +343,15 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
     self.space = storage_free();
 #ifndef PUBLIC_ONLY
     [self added];
+    // Clash Mi, when it was not running yet, opens without doing what it was asked for
+    if (self.connecting && !self.asked_again) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if (!self.connecting || self.asked_again || unlock_vpn() || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+        self.asked_again = true;
+        open_page(@"clashmi://connect");
+    });
+    int since = ++self.returns;  // when Clash Mi is asked again, the time starts again as well
     if (self.connecting) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-        if (self.connecting && UIApplication.sharedApplication.applicationState == UIApplicationStateActive) [self wayFailed:@"The VPN is still off. Connect it in Clash Mi, with the profile PocketDeck.yaml."];
+        if (self.connecting && since == self.returns && UIApplication.sharedApplication.applicationState == UIApplicationStateActive) [self wayFailed:@"The VPN is still off. Connect it in Clash Mi, with the profile that you added."];
     });
     [self look];
 #endif
@@ -644,6 +651,7 @@ static NSString *const SHORTCUT_PAGE = @"";  // its iCloud link, which opens in 
     if (![self own] || (!self.offline && unlock_vpn())) { [self go:true]; [self ask]; return; }
     if (!unlock_vpn()) {
         self.waiting = self.connecting = true;
+        self.asked_again = false;
         self.vpn = 0;
         [self refresh];
         open_page(@"clashmi://connect");
