@@ -1700,9 +1700,9 @@ checksum = "007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433"
 
 [[package]]
 name = "isideload"
-version = "1.0.2"
+version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2fcbbe9e7027fc94abfc89d6e8d74c10c0fd9e4d77c767fd98102b69ac37e3dd"
+checksum = "1fe655d960e8da4b8584f1640ea0327877d395bc736ed9d561a1c7efb8d53f99"
 dependencies = [
  "aes 0.9.4",
  "aes-gcm",

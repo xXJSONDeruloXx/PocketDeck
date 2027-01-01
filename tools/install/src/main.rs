@@ -3,6 +3,7 @@
 //! install logout           forgets the login; the signing key stays, so that signing in again does not need another certificate
 //! install certs            lists the account's signing certificates
 //! install revoke <serial>  takes one back, for when Apple allows no more; apps signed with it stop starting
+//! install profile <app id> <file>  fetches the app's provisioning profile, which Apple renews for another week with a free Apple ID
 //! install <app.ipa>        signs the app and installs it on the iPhone connected over USB; prints the id it has there
 //!
 //! A free Apple ID will do. An existing certificate is never revoked: when Apple allows no more, this stops and says so.
@@ -19,7 +20,7 @@ use isideload::{
         apple_account::{AppleAccount, TwoFactorCallbackParams, TwoFactorCallbackResponse},
         grandslam::GrandSlam,
     },
-    dev::{certificates::CertificatesApi, developer_session::DeveloperSession},
+    dev::{app_ids::AppIdsApi, certificates::CertificatesApi, developer_session::DeveloperSession},
     sideload::{
         SideloaderBuilder,
         builder::{ExtensionsBehavior, ExtensionsBehaviorSelection, MaxCertsBehavior},
@@ -156,6 +157,16 @@ async fn main() -> Result<(), Report> {
             signer.get_dev_session().revoke_development_cert(&team, &serial, None).await?;
             println!("Revoked {serial}.");
         }
+        Some("profile") => {
+            let (Some(id), Some(file)) = (std::env::args().nth(2), std::env::args().nth(3)) else { bail!("install profile <app id> <file>") };
+            let mut signer = signed_in().await?;
+            let team = signer.get_team().await?;
+            let session = signer.get_dev_session();
+            let Some(app) = session.list_app_ids(&team, None).await?.app_ids.into_iter().find(|a| a.identifier == id) else { bail!("The account has no app {id}") };
+            let profile = session.download_team_provisioning_profile(&team, &app, None).await?;
+            std::fs::write(&file, profile.encoded_profile.as_ref())?;
+            println!("Written to {file}.");
+        }
         Some(app) if !app.starts_with('-') => {
             let mut usb = UsbmuxdConnection::default().await?;
             let phones = usb.get_devices().await?;
@@ -177,7 +188,7 @@ async fn main() -> Result<(), Report> {
             signer.install_app(&phone, app.into(), None::<fn(f32) -> std::future::Ready<()>>, None).await?;
             println!("{}", signer.get_team().await?.team_id);
         }
-        _ => bail!("install login | check | logout | certs | revoke <serial> | <app.ipa>"),
+        _ => bail!("install login | check | logout | certs | revoke <serial> | profile <app id> <file> | <app.ipa>"),
     }
     Ok(())
 }
