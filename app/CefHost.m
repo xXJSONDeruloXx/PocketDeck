@@ -75,12 +75,18 @@ static Page *page_of_client(cef_client_t *c) {
 // Showing pictures
 
 static bool placed(Page *p) { return p->window || ((__bridge PageView *)p->view).superview; }
+// Steam's setting for the size of its interface: how many of the screen's points one of the page's is. At Steam's automatic size it is 1.
+static _Atomic float page_scale = 1;
+static cef_rect_t page_rect(cef_rect_t r, float by) {
+    return (cef_rect_t){roundf(r.x * by), roundf(r.y * by), MAX(roundf(r.width * by), 1), MAX(roundf(r.height * by), 1)};
+}
 static cef_rect_t rect_of(Page *p) {  // on the screen, from its top left corner
     Window *w = p->window;
     if (w) return (cef_rect_t){w->x, w->y, w->w, w->h};
     PageView *v = (__bridge PageView *)p->view;
     CGRect f = v.frame, in = v.superview ? v.superview.frame : CGRectMake(0, 0, page_wide, page_tall);
-    return (cef_rect_t){f.origin.x, in.size.height - f.origin.y - f.size.height, MAX(f.size.width, 1), MAX(f.size.height, 1)};
+    // The helper places these in the page's points
+    return page_rect((cef_rect_t){f.origin.x, in.size.height - f.origin.y - f.size.height, MAX(f.size.width, 1), MAX(f.size.height, 1)}, page_scale);
 }
 static void place(Page *p) {  // main thread
     CALayer *l = (__bridge CALayer *)p->layer, *q = (__bridge CALayer *)p->popup;
@@ -94,24 +100,24 @@ static void place(Page *p) {  // main thread
     [CATransaction commit];
 }
 static void CEF_CALLBACK get_view_rect(cef_render_handler_t *h, cef_browser_t *b, cef_rect_t *r) {
-    cef_rect_t at = rect_of((Page *)h);
+    cef_rect_t at = page_rect(rect_of((Page *)h), 1 / page_scale);
     *r = (cef_rect_t){0, 0, at.width, at.height};
     RELEASE(b);
 }
 static int CEF_CALLBACK get_root_screen_rect(cef_render_handler_t *h, cef_browser_t *b, cef_rect_t *r) {
-    *r = rect_of((Page *)h);
+    *r = page_rect(rect_of((Page *)h), 1 / page_scale);
     RELEASE(b);
     return 1;
 }
 static int CEF_CALLBACK get_screen_point(cef_render_handler_t *h, cef_browser_t *b, int x, int y, int *sx, int *sy) {
-    cef_rect_t at = rect_of((Page *)h);
+    cef_rect_t at = page_rect(rect_of((Page *)h), 1 / page_scale);
     *sx = x + at.x; *sy = y + at.y;
     RELEASE(b);
     return 1;
 }
 static int CEF_CALLBACK get_screen_info(cef_render_handler_t *h, cef_browser_t *b, cef_screen_info_t *s) {
-    s->device_scale_factor = 1; s->depth = 32; s->depth_per_component = 8; s->is_monochrome = 0;
-    s->rect = s->available_rect = (cef_rect_t){0, 0, page_wide, page_tall};
+    s->device_scale_factor = page_scale; s->depth = 32; s->depth_per_component = 8; s->is_monochrome = 0;
+    s->rect = s->available_rect = page_rect((cef_rect_t){0, 0, page_wide, page_tall}, 1 / page_scale);
     RELEASE(b);
     return 1;
 }
@@ -122,7 +128,7 @@ static void CEF_CALLBACK on_popup_show(cef_render_handler_t *h, cef_browser_t *b
 }
 static void CEF_CALLBACK on_popup_size(cef_render_handler_t *h, cef_browser_t *b, const cef_rect_t *r) {
     Page *p = (Page *)h;
-    p->popup_at = *r;
+    p->popup_at = page_rect(*r, page_scale);
     dispatch_async(dispatch_get_main_queue(), ^{ place(p); });
     RELEASE(b);
 }
@@ -496,6 +502,20 @@ static void CEF_CALLBACK my_load_start(cef_load_handler_t *self, cef_browser_t *
     if (at && at->dtor) at->dtor(at->str);
     if (their_load_start) their_load_start(self, b, f, how);
 }
+// Steam also sends its size to Valve's helper, which does nothing with it on a Mac. Steam measures it against the Deck's screen, so its automatic size is
+// more than 1 on a larger one. In WebKit it is set by steam-web.js.
+static void interface_size(NSData *said) {
+    if (in_webkit()) return;
+    double to = [[NSString alloc] initWithData:said encoding:NSUTF8StringEncoding].doubleValue;
+    float now = to / sqrt(page_wide * page_tall / (1280. * 800));
+    probe_log("interface size: %.3f for Steam, %.3f here", to, now);
+    if (!(now > .2 && now < 5) || fabsf(now - page_scale) < .005) return;
+    page_scale = now;
+    for (int i = 0; i < 128; i++) {
+        cef_browser_host_t *h = pages[i] ? pages[i]->host : NULL;
+        if (h) { h->notify_screen_info_changed(h); h->was_resized(h); }
+    }
+}
 // The page tells through its console what is to be seen while a game runs: 0 the game, 1 the game and a message, 2 Steam over the game, 3 Steam.
 // And whether its keyboard is open.
 extern void controls_composition(int state), controls_keyboard(bool open);  // Controls.m
@@ -508,7 +528,8 @@ bool steam_page_said(const char *text, size_t length) {
         dispatch_async(dispatch_get_main_queue(), ^{ controls_composition(state); });
         return true;
     }
-    const struct { const char *name; void (*to)(NSData *); } said[] = {{"gamescope ", gamescope_wants}, {"gamescope-kept ", gamescope_keep}, {"own-game ", own_games_done}, {"volume ", volume_wants}};
+    const struct { const char *name; void (*to)(NSData *); } said[] = {{"gamescope ", gamescope_wants}, {"gamescope-kept ", gamescope_keep}, {"own-game ", own_games_done}, {"volume ", volume_wants},
+        {"interface-size ", interface_size}};
     for (int i = 0; i < sizeof said / sizeof *said; i++) {
         size_t n = strlen(said[i].name);
         if (length <= n || memcmp(text, said[i].name, n)) continue;
@@ -728,7 +749,7 @@ static void start_helper(char *const argv[]) {
 - (void)send:(cef_touch_event_type_t)type finger:(int)i {
     CGPoint at = [finger[i].touch locationInView:self];
     struct { int id; float x, y, radius_x, radius_y, angle, pressure; int valve; cef_touch_event_type_t type; uint32_t modifiers; cef_pointer_type_t pointer; int more[8]; }
-        t = {.id = i, .x = at.x - finger[i].from.x, .y = at.y - finger[i].from.y, .type = type, .pointer = CEF_POINTER_TYPE_TOUCH};  // as Valve's Chromium has it, not CEF's headers
+        t = {.id = i, .x = (at.x - finger[i].from.x) / page_scale, .y = (at.y - finger[i].from.y) / page_scale, .type = type, .pointer = CEF_POINTER_TYPE_TOUCH};  // as Valve's Chromium has it, not CEF's headers
     bool there = false;  // its page may be gone
     for (int n = 0; n < 128 && !there; n++) there = pages[n] && pages[n]->host == finger[i].host;
     if (there) finger[i].host->send_touch_event(finger[i].host, (cef_touch_event_t *)&t);
