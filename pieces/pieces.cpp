@@ -144,10 +144,11 @@ static uint32_t split(uint32_t w, uint64_t pc, uint64_t &number) {
 }
 
 // Stretches of code that was known beforehand, each one piece: see long.py, which has the same functions.
-struct Stretch { uint32_t seed, low, high, words : 16, ways : 16, begin, counts, entries, none; };
+struct Stretch { uint32_t seed, low, high, words : 16, ways : 16, begin, counts, entries, from; }; // from: where its code is, which has ways in before its begin
 static const Stretch *stretches;
 static const uint32_t *stretchAt;
-static const uint8_t *stretchCounts, *stretchEntries;
+static const uint8_t *stretchCounts;
+static const uint32_t *stretchEntries; // the word, and how many instructions behind `from` the way in to it is << 8
 static uint32_t stretchCount, stretchMask, stretchFirst;
 static std::atomic<uint64_t> wordsStretched, stretchesLost;
 constexpr unsigned kSeeds[] = {64, 32, 24, 16, 12, 8}, kStretch = 255;
@@ -157,7 +158,7 @@ static void takeStretches(const uint32_t *t) {
     stretches = reinterpret_cast<const Stretch *>(t + 4);
     stretchAt = t + 4 + stretchCount * 8;
     stretchCounts = reinterpret_cast<const uint8_t *>(stretchAt + t[1]);
-    stretchEntries = stretchCounts + t[3] * 4;
+    stretchEntries = stretchAt + t[1] + t[3];
 }
 static bool always(uint32_t w) { return (w & 0x7c000000) == 0x14000000 || (w & 0xfe000000) == 0xd6000000; }
 static uint32_t jumpBits(uint32_t w, int &distance) { // 0: no jump to a fixed place
@@ -190,7 +191,7 @@ static bool matches(const Stretch &s, const uint32_t *ws) {
     return uint32_t(h) == s.low && uint32_t(h >> 32) == s.high;
 }
 static const Stretch *stretchOf(uint32_t offset) { // the one with this place in its code
-    const Stretch *s = std::upper_bound(stretches, stretches + stretchCount, offset, [](uint32_t o, const Stretch &x) { return o < x.begin - 8 * (x.ways - 1); });
+    const Stretch *s = std::upper_bound(stretches, stretches + stretchCount, offset, [](uint32_t o, const Stretch &x) { return o < x.from; });
     return s - 1;
 }
 static bool stretched(const void *piece) { return stretchCount && uint64_t(piece) - uint64_t(first) - stretchFirst < uint64_t(static_cast<const uint8_t *>(other) - first) - stretchFirst; }
@@ -346,6 +347,17 @@ static void set(Cell *c, const void *piece, uint64_t number) {
 }
 constexpr uint64_t kLater = 0x6c61746572216c21; // the number of a cell that later() made
 static void usual(uint64_t begin, uint64_t stop, bool rest);
+// Where a call returns to: its way in is behind the bl of that call's piece (landing() in gen.py), as there the processor expects it. Null: an ordinary one.
+static bool returns(const uint32_t *w) {
+    if (position != 24 || (w[0] & 0x9f00001f) != 0x1000000a || w[1] != 0xf900038a || w[2] != 0xb945eb8b || w[3] != 0x3400004b) return false;
+    return (w[-1] & 0xfc000000) == 0x94000000 || ((w[-1] & 0xfffffc1f) == 0xd63f0000 && w[-1] != 0xd63f03c0);
+}
+static const void *landing(const uint32_t *w) {
+    if (!returns(w)) return nullptr;
+    const bool bl = (w[-1] & 0xfc000000) == 0x94000000;
+    const Map::Entry *call = singles.find(bl ? 0x94000000 : w[-1], 0);
+    return call ? first + (call->offset & ~kPlain) + (bl ? 4 : 24) : nullptr;
+}
 static void useStretches(uint64_t begin, uint64_t stop) {
     // Another word in a stretch: what enters it goes back to the usual pieces.
     const auto check = [&](uint64_t at) {
@@ -353,8 +365,9 @@ static void useStretches(uint64_t begin, uint64_t stop) {
         if (!stretched(piece)) return;
         const uint32_t offset = uint32_t(static_cast<const uint8_t *>(piece) - first);
         const Stretch &s = *stretchOf(offset);
-        const unsigned way = offset == s.begin ? 0 : (offset + 8 * (s.ways - 1) - s.begin) / 8 + 1;
-        const uint64_t base = at - 4 * stretchEntries[s.entries + way];
+        unsigned way = 0;
+        while (way + 1 < s.ways && stretchEntries[s.entries + way] >> 8 != (offset - s.from) / 4) way++;
+        const uint64_t base = at - 4 * (stretchEntries[s.entries + way] & 255);
         if (base >= stop || base + 4 * s.words <= begin || matches(s, reinterpret_cast<const uint32_t *>(base))) return;
         usual(at, at + 4, false);
         stretchesLost++;
@@ -379,8 +392,11 @@ static void useStretches(uint64_t begin, uint64_t stop) {
         }
         if (!best) { i++; continue; }
         for (unsigned way = 0; way < best->ways; way++) {
-            const unsigned word = stretchEntries[best->entries + way];
-            __atomic_store_n(&cellOf(begin + (i + word) * 4)->piece, first + best->begin - (way ? 8 * (best->ways - way) : 0), __ATOMIC_RELEASE);
+            const uint32_t entry = stretchEntries[best->entries + way], word = entry & 255;
+            // What a call returns to stays with that call's piece, also when a stretch begins there. Word 5, where the block goes on, has a way in as well.
+            if (!word && i && i + 3 < n && returns(w + i)) continue;
+            if (word == best->words && !(i + word + 3 < n && returns(w + i + word))) continue;
+            __atomic_store_n(&cellOf(begin + (i + word) * 4)->piece, first + best->from + (entry >> 8) * 4, __ATOMIC_RELEASE);
         }
         wordsStretched += best->words;
         i += best->words;
@@ -429,7 +445,8 @@ static void usual(uint64_t begin, uint64_t stop, bool rest) {
             joined += best != found[i];
             if (pc < begin && (!best || stretched(__atomic_load_n(&cellOf(pc)->piece, __ATOMIC_RELAXED)))) continue; // may not be code yet
             if (rest && __atomic_load_n(&cellOf(pc)->number, __ATOMIC_RELAXED) != kLater) continue;
-            set(cellOf(pc), best ? first + (best->offset & ~kPlain) : other, number);
+            const void *back = i && i + 3 < n ? landing(w + i) : nullptr;
+            set(cellOf(pc), back ? back : best ? first + (best->offset & ~kPlain) : other, number);
         }
         wordsSeen += n;
         wordsJoined += joined;
@@ -667,11 +684,21 @@ bool toCode(const Machine &m) {
         const Stretch &s = *stretchOf(uint32_t(at));
         const uint64_t code = codeOf(reinterpret_cast<void *>(m.x[position]));
         unsigned word = 0;
-        if (at < s.begin) { // on the way in: the second instruction has the position of the stretch already
-            if (at & 4) word = stretchEntries[s.entries + (at + 8 * (s.ways - 1) - s.begin) / 8 + 1];
-        } else {
-            for (uint64_t left = (at - s.begin) / 4; word + 1 < s.words && left >= stretchCounts[s.counts + word]; word++) left -= stretchCounts[s.counts + word];
-        }
+        for (uint64_t left = at < s.begin ? 0 : (at - s.begin) / 4; word + 1 < s.words && left >= stretchCounts[s.counts + word]; word++) left -= stretchCounts[s.counts + word];
+        // On the way in the position is that word's own before the sub, and the stretch's after it. On the way out it is another's already, or about to be; the ways
+        // out of several words lie together behind the last one.
+        const auto *is = reinterpret_cast<const uint32_t *>(*m.pc);
+        const uint32_t now = *is, t = 17, self = position << 5 | position;
+        const auto number = [](uint32_t w) { return w >> 10 & 0xfff; };
+        const int64_t to = int64_t(at) + (int32_t(now << 6) >> 4);
+        if ((now & 0xffc003ff) == (0xd1000000 | self)) word = 0;
+        else if (at > s.from && (is[-1] & 0xffc003ff) == (0xd1000000 | self)) word = number(is[-1]) / 16;
+        else if (now == (0xd61f0000 | t << 5) || now == (0xd65f0000 | t << 5)) word = 0;
+        else if ((now & 0xfc000000) == 0x14000000 && to < int64_t(stretchFirst)) word = 0;
+        else if ((now & 0xffc003ff) == (0xf9400000 | self)) word = number(now) / 2;
+        else if ((now & 0xffc003ff) == (0x91000000 | self)) word = number(now) / 16;
+        for (int k = 0; k < 7 && at >= s.from + 4 * k && !(k && (is[-k] == (0xd61f0000 | t << 5) || is[-k] == (0xd65f0000 | t << 5))); k++) // since the target's piece was read
+            if (is[-k] == (0xf9400000 | position << 5 | t)) word = 0;
         *m.pc = code + word * 4;
         return true;
     }
