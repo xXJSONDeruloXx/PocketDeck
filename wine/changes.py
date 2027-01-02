@@ -753,6 +753,14 @@ swap("wine/dlls/ntdll/unix/sync.c", [
     ('ios_ysleep = madeira_cfg_int( "yield-sleep-us", 100 );', 'ios_ysleep = madeira_cfg_int( "yield-sleep-us", 20 );'),
     ("            usleep( (useconds_t)ios_ysleep );\n            return STATUS_SUCCESS;\n",
      "            usleep( (useconds_t)ios_ysleep );\n            clock_gettime( CLOCK_MONOTONIC, &ts );\n            ios_last_yield_ns = (unsigned long long)ts.tv_sec * 1000000000ull + ts.tv_nsec;\n            return STATUS_SUCCESS;\n"),
+    # Games that wait like this for the time of their next picture (Mirror's Edge, Sonic Mania): the core rests for some microseconds, which iOS has no part in.
+    # Who waits for another thread does not ask for the time in between, and gets no rest: Peggle and Deus Ex lost a picture in a hundred.
+    ("NTSTATUS WINAPI NtYieldExecution(void)\n{\n", "static __thread int asked_for_time;\nNTSTATUS WINAPI NtYieldExecution(void)\n{\n"),
+    ("    __sync_fetch_and_add( &ios_qpc_syscalls, 1 );\n", "    __sync_fetch_and_add( &ios_qpc_syscalls, 1 );\n    asked_for_time = 1;\n"),
+    ("        __sync_fetch_and_add( &ios_xp_yield, 1 );   /* ml1131 */\n",
+     "        __sync_fetch_and_add( &ios_xp_yield, 1 );   /* ml1131 */\n"
+     "        if (asked_for_time && now - began > 100000)\n        {\n            int i;\n            asked_for_time = 0;\n            for (i = 0; i < 4; i++) __asm__ __volatile__( \"wfe\" );\n"
+     "            clock_gettime( CLOCK_MONOTONIC, &ts );\n            ios_last_yield_ns = (unsigned long long)ts.tv_sec * 1000000000ull + ts.tv_nsec;\n        }\n"),
 ])
 # Above 0x7c00000000 every fault was answered with a writable page, as only FEX's own memory was there. Windows programs are there too by now: what they have
 # protected stays so, or FEX never hears that a program changed its own code.
@@ -1478,6 +1486,44 @@ swap("build/win32u-unix/message_ios.c", [
     if (info->params && info->dest_tid == GetCurrentThreadId() &&
 """),
 ])
+# A game that asks again and again whether the graphics processor is done (Mirror's Edge) sleeps until it is, for a millisecond at most. Giving the processor away
+# comes back at once here, and one of two fast cores did nothing else.
+swap("dxmt/src/util/util_cpu_fence.hpp", [
+    ("namespace dxmt {\n", """#ifdef __APPLE__
+extern "C" int __ulock_wait(uint32_t operation, void *at, uint64_t value, uint32_t microseconds);
+extern "C" int __ulock_wake(uint32_t operation, void *at, uint64_t value);
+#endif
+namespace dxmt {
+"""),
+    ("    dxmt::atomic_notify_all(value_);\n  }\n", """    dxmt::atomic_notify_all(value_);
+#ifdef __APPLE__
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    if (sleeping_.load(std::memory_order_relaxed))
+      __ulock_wake(5 | 0x100, &value_, 0); // UL_COMPARE_AND_WAIT64, ULF_WAKE_ALL
+#endif
+  }
+
+#ifdef __APPLE__
+  bool waitFor(uint64_t value, uint32_t microseconds) {
+    sleeping_.fetch_add(1, std::memory_order_seq_cst);
+    if (auto current = value_.load(std::memory_order_seq_cst); current < value)
+      __ulock_wait(5, &value_, current, microseconds);
+    sleeping_.fetch_sub(1, std::memory_order_relaxed);
+    return signaledValue() >= value;
+  }
+#endif
+"""),
+    ("  std::atomic<uint64_t> value_;\n", "  std::atomic<uint64_t> value_;\n#ifdef __APPLE__\n  std::atomic<uint32_t> sleeping_ = 0;\n#endif\n"),
+])
+swap("dxmt/src/dxmt/dxmt_command_queue.cpp", [
+    ("  const auto deadline = clock::now() + std::chrono::nanoseconds(timeout_ns);\n  do {\n", """#ifdef __APPLE__
+  return cpu_coherent.waitFor(seq, timeout_ns / 1000);
+#endif
+  const auto deadline = clock::now() + std::chrono::nanoseconds(timeout_ns);
+  do {
+"""),
+])
+swap("dxmt/src/d3d9/d3d9_query.hpp", [("kPollParkNanos = 100 * 1000;", "kPollParkNanos = 1000 * 1000;")])
 # Full screen as in DXVK (EnterFullscreenMode, D3D9Ex::CreateDeviceEx): a device made full screen brings its window to the front once; every switch hooks the
 # device's window first and changes it with the filter on, and a windowed device has no hook. The other way round the game saw the WM_SIZE of the switch, and
 # Unity 4 answers that with a Reset of its own, inside the first one, and then finds no screen size that works (The Expendabros, from its second start on).
