@@ -381,7 +381,7 @@ def main():
         for i in sorted(range(1, len(content)), key=lambda i: (i != 1, -used[i], i)):
             piece(i, content[i])
         # Whole stretches of known code: see long.py
-        known_files = [f for f in os.environ.get("PIECES_LONG", "").split(",") if f] if bits == "ec" else []
+        known_files = [f for f in os.environ.get({"ec": "PIECES_LONG", 32: "PIECES_LONG_32"}.get(bits, "none"), "").split(",") if f]
         add([" nop"] * (-size // 4 % 4))
         stretch, long_table = long.table(known_files, size, ip, t, {k: starts[ids[k]] for k in ids if is_control(k)}, usable, HEAD)
         for lines, some in itertools.groupby(stretch, lambda w: type(w) is str):
@@ -437,13 +437,15 @@ def main():
         lines += [" .long " + ", ".join(map(str, some[at:at + 16])) for some in (singles, joined, table, helpers, combinations, marks) for at in range(0, len(some), 16)]
         lines += [".p2align 3", ".globl NAME(%slong)" % p, "NAME(%slong):" % p] + [" .long " + ", ".join(map(str, long_table[at:at + 16])) for at in range(0, len(long_table), 16)]
         tables += lines
+    # Room behind all code of the file, for the instructions that fexwasm/wine/signed.py moves there
+    out += ["#ifdef _WIN32", '.section .text$zz,"xr"', ".fill 4096, 4, 0xd4201b80", "#endif"]
     out += ["DATA"] + tables
     if True:
         out += ["#if defined(__linux__) && defined(__ELF__)", ".section .note.GNU-stack,\"\",%progbits", "#endif"]
     open(sys.argv[1], "w", newline="\n").write("\n".join(out) + "\n")
 
 
-if IOS or os.environ.get("PIECES_LONG"):
+if IOS or os.environ.get("PIECES_LONG") or os.environ.get("PIECES_LONG_32"):
     import capstone
     A64 = capstone.Cs(capstone.CS_ARCH_ARM64, capstone.CS_MODE_ARM)
 if __name__ == "__main__":

@@ -22,6 +22,9 @@ if to.exists():
 marks = {}
 
 
+UNUSED = {"d3d12.dll", "d3d12core.dll", "madeira_d3d12.dll"}  # vkd3d-proton does Direct3D 12 here
+
+
 def code(name, folders):
     """The library with the code of the files, given as {folder on the phone: files}. A name is in one folder only."""
     work = to / "work"
@@ -31,6 +34,9 @@ def code(name, folders):
     found = json.loads((work / "marks.json").read_text())
     for folder, some in folders.items():
         marks[folder] = {f.name: found[f.name] for f in some if f.name in found}
+        missing = [f.name for f in some if f.name not in found and f.name not in UNUSED]
+        if missing and folder.startswith("own/"):  # no program could use them
+            raise SystemExit(f"no signed code for {', '.join(missing)}: see above")
     shutil.move(work / "code.dylib", to / "app/Frameworks" / (name + ".dylib"))
     shutil.rmtree(work)
 
