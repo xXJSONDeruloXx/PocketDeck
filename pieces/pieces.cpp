@@ -358,7 +358,34 @@ static const void *landing(const uint32_t *w) {
     const Map::Entry *call = singles.find(bl ? 0x94000000 : w[-1], 0);
     return call ? first + (call->offset & ~kPlain) + (bl ? 4 : 24) : nullptr;
 }
+static const Stretch *longest(const uint32_t *w, size_t n) {
+    for (const unsigned words : kSeeds) {
+        if (words > n) continue;
+        const Stretch *best = nullptr;
+        const uint32_t seed = uint32_t(hashOf(w, words, false) >> 32);
+        for (uint32_t k = seed & stretchMask; stretchAt[k]; k = (k + 1) & stretchMask) {
+            const Stretch &s = stretches[stretchAt[k] - 1];
+            if (s.seed == seed && s.words <= n && (!best || s.words > best->words) && uint64_t(w) / kTogether == uint64_t(w + s.words - 1) / kTogether && matches(s, w)) best = &s;
+        }
+        if (best) return best;
+    }
+    return nullptr;
+}
+static void enterAt(const Stretch &s, const uint32_t *w, bool alone, size_t n) { // alone: nothing is known of the words before w; n: how many from w on are code
+    for (unsigned way = 0; way < s.ways; way++) {
+        const uint32_t entry = stretchEntries[s.entries + way], word = entry & 255;
+        // What a call returns to stays with that call's piece, also when a stretch begins there. Word 5, where the block goes on, has a way in as well.
+        if (!word && !alone && 3 < n && returns(w)) continue;
+        if (word == s.words && !(word + 3 < n && returns(w + word))) continue;
+        __atomic_store_n(&cellOf(uint64_t(w + word))->piece, first + s.from + (entry >> 8) * 4, __ATOMIC_RELEASE);
+    }
+    wordsStretched += s.words;
+}
 static void useStretches(uint64_t begin, uint64_t stop) {
+    // FEX changes two words of an access that turned out not to be aligned. There may be a stretch for what the code is now, or for what it is after the next such
+    // change, so the places of those that no longer match are kept.
+    static std::mutex m;
+    static std::map<uint64_t, unsigned> lost; // from, words
     // Another word in a stretch: what enters it goes back to the usual pieces.
     const auto check = [&](uint64_t at) {
         const void *piece = __atomic_load_n(&cellOf(at)->piece, __ATOMIC_ACQUIRE);
@@ -371,34 +398,31 @@ static void useStretches(uint64_t begin, uint64_t stop) {
         if (base >= stop || base + 4 * s.words <= begin || matches(s, reinterpret_cast<const uint32_t *>(base))) return;
         usual(at, at + 4, false);
         stretchesLost++;
+        std::lock_guard g(m);
+        lost[base] = s.words;
     };
     const uint64_t low = begin & ~(kTogether - 1), high = ((stop - 1) | (kTogether - 1)) + 1;
     for (uint64_t at = begin, k = 0; at > low && k < kStretch; k++) check(at -= 4);
     for (uint64_t at = stop, k = 0; at < high && k < kStretch; k++, at += 4) check(at);
+    {
+        std::lock_guard g(m);
+        for (auto it = lost.lower_bound(begin - std::min(begin, uint64_t(4 * kStretch))); it != lost.end() && it->first < stop;) {
+            const auto *from = reinterpret_cast<const uint32_t *>(it->first);
+            const Stretch *s = nullptr;
+            if (it->first + 4 * it->second > begin) {
+                if (stop - begin > 32) { it = lost.erase(it); continue; } // other code
+                if ((s = longest(from, it->second))) enterAt(*s, from, it->first == low, std::min<uint64_t>(s->words + 4, (high - it->first) / 4));
+            }
+            it = s && s->words == it->second ? lost.erase(it) : std::next(it);
+        }
+    }
     const auto *w = reinterpret_cast<const uint32_t *>(begin);
     const size_t n = (stop - begin) / 4;
     for (size_t i = 0; i + kSeeds[5] <= n;) {
         const Stretch *best = nullptr;
-        if (i == 0 || always(w[i - 1]) || w[i] == 0x10ffffea || w[i] * 0x9E3779B1u >> 27 == 0) {
-            const uint64_t from = begin + i * 4;
-            for (unsigned c = 0; c < 6 && !best; c++) {
-                if (i + kSeeds[c] > n) continue;
-                const uint32_t seed = uint32_t(hashOf(w + i, kSeeds[c], false) >> 32);
-                for (uint32_t k = seed & stretchMask; stretchAt[k]; k = (k + 1) & stretchMask) {
-                    const Stretch &s = stretches[stretchAt[k] - 1];
-                    if (s.seed == seed && i + s.words <= n && (!best || s.words > best->words) && from >> 16 == (from + 4 * s.words - 1) >> 16 && matches(s, w + i)) best = &s;
-                }
-            }
-        }
+        if (i == 0 || always(w[i - 1]) || w[i] == 0x10ffffea || w[i] * 0x9E3779B1u >> 27 == 0) best = longest(w + i, n - i);
         if (!best) { i++; continue; }
-        for (unsigned way = 0; way < best->ways; way++) {
-            const uint32_t entry = stretchEntries[best->entries + way], word = entry & 255;
-            // What a call returns to stays with that call's piece, also when a stretch begins there. Word 5, where the block goes on, has a way in as well.
-            if (!word && i && i + 3 < n && returns(w + i)) continue;
-            if (word == best->words && !(i + word + 3 < n && returns(w + i + word))) continue;
-            __atomic_store_n(&cellOf(begin + (i + word) * 4)->piece, first + best->from + (entry >> 8) * 4, __ATOMIC_RELEASE);
-        }
-        wordsStretched += best->words;
+        enterAt(*best, w + i, !i, n - i);
         i += best->words;
     }
     static std::atomic<uint64_t> told;
