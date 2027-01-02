@@ -593,3 +593,11 @@ def app():
     if t != f.read_text():
         f.write_text(t)
 app()
+
+# A source of Wine's that an earlier version of this file changed has a copy in the upper layer, which would hide all later changes to it
+OVER = pathlib.Path("/upper/work/up/Madeira")
+for f in [*OVER.glob("wine/dlls/**/*.[ch]"), *OVER.glob("build/ntdll-unix/*.[ch]")]:
+    path = f.relative_to(OVER).as_posix()
+    if path not in changed and (FROM / path).is_file() and (FROM / path).read_bytes() != (ROOT / path).read_bytes():
+        shutil.copyfile(FROM / path, ROOT / path)
+        print(f"{path}: as it is in the other build again")

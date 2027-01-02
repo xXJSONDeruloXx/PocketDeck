@@ -1,8 +1,8 @@
 {
  "urls": [
-  "https://github.com/xXJSONDeruloXx/PocketDeck/releases/download/windows-1eddfad82618/windows-1eddfad82618.zip",
-  "https://gitlab.com/api/v4/projects/droiddeck%2FDroidDeck-iOS/packages/generic/release-files/windows-1eddfad82618/windows-1eddfad82618.zip"
+  "https://github.com/xXJSONDeruloXx/PocketDeck/releases/download/windows-47c7fe1ef572/windows-47c7fe1ef572.zip",
+  "https://gitlab.com/api/v4/projects/droiddeck%2FDroidDeck-iOS/packages/generic/release-files/windows-47c7fe1ef572/windows-47c7fe1ef572.zip"
  ],
- "sha256": "1eddfad826186b4ff2b3075b39d114d0a88a0603367857bda24c5ea7fa5888ec",
- "size": 55722811
+ "sha256": "47c7fe1ef57287065948e985f701cfe717aa9a299ad7a807c95c3274f73732dd",
+ "size": 55723168
 }
