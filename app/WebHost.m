@@ -153,7 +153,6 @@ static void *serve(void *unused) {
         pthread_attr_t a;
         pthread_attr_init(&a); pthread_attr_setstacksize(&a, 4 << 20);
         pthread_create(&t, &a, read_loop, i);
-        if (!n) menu_pad_start();
     }
 }
 
@@ -304,7 +303,12 @@ void web_host_over(bool on), web_host_night(NSArray *colour);
     if (![m.frameInfo.securityOrigin.host isEqual:HOST] || ![b isKindOfClass:NSDictionary.class]) return;
     if (b[@"log"]) probe_log("page: %s", [b[@"log"] description].UTF8String);
     else if (b[@"said"]) { const char *s = [b[@"said"] description].UTF8String; steam_page_said(s, strlen(s)); }
-    else if (b[@"seen"]) steam_page_seen();
+    else if (b[@"seen"]) {
+        steam_page_seen();
+        // Not before: two first connections to Steam at the same moment, this one and its own, can leave its own without an engine, and Steam ends.
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{ menu_pad_start(); });
+    }
     else if (b[@"view"]) browser_view_do(b);
     else if (b[@"cookie"]) { NSArray *k = b[@"cookie"]; browser_view_cookie(k[0], k[1], k[2], k[3], [k[4] unsignedIntValue], [k[5] boolValue], [k[6] boolValue]); }
     else if (b[@"analog"]) menu_pad_analog([b[@"analog"] boolValue]);
