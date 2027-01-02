@@ -8,6 +8,7 @@ FEX's code stays data. Each of its instructions has a cell: the piece that does 
 instruction itself and a jump to the piece of the next cell, so FEX's registers and flags are the real ones. Only two are taken from FEX: the
 position (a cell's address) and a scratch register. See pieces.cpp.
 """
+import itertools
 import os
 import re
 import struct
@@ -22,6 +23,8 @@ REGISTERS = {32: (29, 17), 64: (23, 24), "ec": (24, 17), "mac": (28, 17)}  # pos
 LONGEST = 6
 OWN = {}  # "mac" is code that nobody made for this: it has a use for these two as well. What they hold for it is in the thread's own memory, at these places.
 SLOTS = {17: 4000, 28: 4008}
+HEADS = {"ec": (0xf900038a, 0xb945eb8b, 0x3400004b)}  # what FEX has where a call returns to, behind adr x10: str x10, [x28]; ldr w11, <whether to stop>; cbz w11, 2 words on
+HEAD = []  # of the pieces being made. With it, each call and each return of the program is one of the processor's as well, which then knows where a return goes.
 COND = "eq ne hs lo mi pl vs vc hi ls ge lt gt le al nv".split()
 
 
@@ -156,6 +159,17 @@ def own_control(k, at, ip, t):
     return out + ["1: mov x%d, x%d" % (t, ip)] + after[0] + [" br x%d" % t] + after[1]
 
 
+def lands(k, ip, t):
+    """Whether it is a call whose return the processor is to know: then what comes back jumps right behind a bl in the piece. pieces.cpp knows where that is."""
+    return k & 0xfc000000 == 0x94000000 or k & 0xfffffc1f == 0xd63f0000 and k >> 5 & 31 not in (ip, t, 30, 31)
+
+
+def landing(ip, t):
+    """A call for the processor only, and behind it what the program does when it returns: the four words of HEAD, with their first cell in x<ip>"""
+    return [" bl 21f", " ldr x10, [x%d, #8]" % ip, " .long 0x%x" % HEAD[0], " .long 0x%x" % HEAD[1], " cbz w11, 22f", " ldr x%d, [x%d, #64]!" % (t, ip), " br x%d" % t,
+            "22:", " ldr x%d, [x%d, #80]!" % (t, ip), " br x%d" % t, "21:"]
+
+
 def control(k, at, ip, t, out=None, ours=True):
     """How the piece ends for a jump, at cells after its first one. out: a label for the jump, when the piece goes on where it is not taken."""
     go = [" ldr x%d, [x%d, #%d]!" % (t, ip, at + 16), " br x%d" % t]
@@ -172,7 +186,7 @@ def control(k, at, ip, t, out=None, ours=True):
     if k & 0xfc000000 == 0x14000000:
         return jump
     if k & 0xfc000000 == 0x94000000:
-        return shift(30) + [" sub x30, x%d, x30" % ip, " lsr x30, x30, #2", " add x30, x30, #%d" % (at // 4 + 4)] + jump
+        return (landing(ip, t) if HEAD else []) + shift(30) + [" sub x30, x%d, x30" % ip, " lsr x30, x30, #2", " add x30, x30, #%d" % (at // 4 + 4)] + jump
     if k & 0xff000010 == 0x54000000:
         return [" b.%s 1f" % COND[k & 15]] + go + ["1:"] + jump
     if k & 0x7e000000 == 0x34000000:
@@ -183,9 +197,10 @@ def control(k, at, ip, t, out=None, ours=True):
         r, kind = k >> 5 & 31, k >> 21 & 3
         out = native(t, r, "1f")
         if kind == 1:  # blr
+            out += landing(ip, t) if HEAD and lands(k, ip, t) else []
             out += [" add x%d, x%d, #%d" % (t, ip, at)] + shift(ip) + [" sub x%d, x%d, x%d" % (t, t, ip), " add x%d, x%d, x%d, lsl #2" % (ip, ip, r), " lsr x%d, x%d, #2" % (t, t), " add x30, x%d, #4" % t] + here
             return out + ["1: blr x%d" % r] + go
-        out += shift(ip) + [" add x%d, x%d, x%d, lsl #2" % (ip, ip, r)] + here
+        out += shift(ip) + [" add x%d, x%d, x%d, lsl #2" % (ip, ip, r)] + (here if kind != 2 or not HEAD else [here[0], " ret x%d" % t])
         if kind == 2:
             return out + ["1: ret x%d" % r]
         # br to native code: it returns to x30, which is in FEX's code.
@@ -291,6 +306,7 @@ def main():
         ip, t = REGISTERS[bits]
         OWN.clear()
         OWN.update(SLOTS if bits == "mac" else {})
+        HEAD[:] = HEADS.get(bits, ())
         words = np.concatenate([part for f in files.split(",") for part in (np.fromfile(f, "<u4", count=os.path.getsize(f) // 4), np.zeros(1, "<u4"))])
         different, where = np.unique(words, return_inverse=True)
         different = different.tolist()
@@ -326,7 +342,7 @@ def main():
             for n in range(2, len(s) + 1):
                 every.setdefault(s[:n], None)
         p = "p32_" if bits == 32 else "p64_"
-        out += [".p2align 4", ".globl NAME(%sfirst)" % p, "NAME(%sfirst):" % p]
+        out += [".p2align 12", ".globl NAME(%sfirst)" % p, "NAME(%sfirst):" % p]
         marks = []  # where each instruction begins, 1 added for the first of a piece
         starts = {}  # where each piece does
         size = 0  # so far; the assembler takes minutes to work these out from labels
@@ -341,6 +357,13 @@ def main():
             exits = []  # after the end, so that nothing jumps where the program does not. They have no marks: nothing there can fault.
             for n, k in enumerate(ks):
                 marks.append(size + (n == 0))
+                if HEAD and lands(k, ip, t):  # a call is one piece for all, as what comes back has to know where
+                    if n:
+                        add([" add x%d, x%d, #%d" % (ip, ip, 16 * n)])
+                        marks.append(size + 1)
+                        add([" b %scall_%x" % (p, k)] + exits)
+                        return
+                    out.append("%scall_%x:" % (p, k))
                 if is_control(k) and n == len(ks) - 1:
                     add(control(k, 16 * n, ip, t) + exits)
                     return
@@ -360,9 +383,10 @@ def main():
         # Whole stretches of known code: see long.py
         known_files = [f for f in os.environ.get("PIECES_LONG", "").split(",") if f] if bits == "ec" else []
         add([" nop"] * (-size // 4 % 4))
-        stretch, long_table = long.table(known_files, size, ip, t, {k: starts[ids[k]] for k in ids if is_control(k)}, usable)
-        for at in range(0, len(stretch), 16):
-            out.append(" .long " + ", ".join(map(str, stretch[at:at + 16])))
+        stretch, long_table = long.table(known_files, size, ip, t, {k: starts[ids[k]] for k in ids if is_control(k)}, usable, HEAD)
+        for lines, some in itertools.groupby(stretch, lambda w: type(w) is str):
+            some = list(some)
+            out += some if lines else [" .long " + ", ".join(map(str, some[at:at + 16])) for at in range(0, len(some), 16)]
         size += 4 * len(stretch)
         pieces = size
         # What gives a word without a piece its own, the way in, and the way back to a cell
