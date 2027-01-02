@@ -61,8 +61,117 @@ swap("build/ntdll-unix/virtual_ios.c", [
      "return lo >= ios_fex_arena_base_unix && hi <= ios_fex_arena_end_unix && lo < ios_fex_arena_end_unix - ios_fex_arena_tail_hold();"),
     ("static int fex_arena_request_is_own(", "static ULONG_PTR ios_fex_arena_tail_hold(void);\nstatic int fex_arena_request_is_own("),
 ])
-# The swap space (Windows.m) has no name once it is open: it goes when the game does.
-swap("build/ntdll-unix/virtual_ios.c", [("    ios_swap_fd = open( f, O_RDWR | O_CLOEXEC );\n", "    ios_swap_fd = open( f, O_RDWR | O_CLOEXEC );\n    unlink( f );\n")])
+# The swap space (Windows.m). Once a program has changed about 700 MB of one file, iOS writes out changed pages of it at each fault for another one. A write over
+# the border of two pages needs both, and each then costs the other, for up to seconds. So the space is in 16 files: each 64 MB of it are in the next one, at the
+# same place in all of them. They have no names once they are open: they go when the game does.
+SPREAD = r"""
+#define SWAP_FILES 16
+#define SWAP_PART  (64ull << 20)
+static int swap_files[SWAP_FILES];
+static int swap_part( uint64_t off, uint64_t *len )
+{
+    uint64_t left = SWAP_PART - off % SWAP_PART;
+    if (*len > left) *len = left;
+    return swap_files[off / SWAP_PART % SWAP_FILES];
+}
+static int swap_open( const char *path )
+{
+    char name[1024];
+    int i;
+    for (i = 0; i < SWAP_FILES; i++)
+    {
+        snprintf( name, sizeof(name), i ? "%s%d" : "%s", path, i );
+        swap_files[i] = open( name, O_RDWR | O_CREAT | O_CLOEXEC, 0600 );
+        unlink( name );
+        if (swap_files[i] < 0)
+        {
+            while (i) close( swap_files[--i] );
+            return -1;
+        }
+        fcntl( swap_files[i], F_SETPROTECTIONCLASS, 4 /* none: also while the phone is locked */ );
+    }
+    return swap_files[0];
+}
+static int swap_resize( off_t size )
+{
+    int i;
+    for (i = 0; i < SWAP_FILES; i++) if (ftruncate( swap_files[i], size )) return -1;
+    return 0;
+}
+static ssize_t swap_copy( char *va, size_t len, uint64_t off, int out )
+{
+    size_t done = 0;
+    while (done < len)
+    {
+        uint64_t part = len - done;
+        int fd = swap_part( off + done, &part );
+        ssize_t n = out ? pwrite( fd, va + done, part, (off_t)(off + done) ) : pread( fd, va + done, part, (off_t)(off + done) );
+        if (n < 0) return -1;
+        if (!n) break;
+        done += n;
+    }
+    return done;
+}
+/* All of it, or none: what was mapped before a failure becomes memory again, with the same contents. */
+static void *swap_map( char *va, size_t len, int prot, uint64_t off )
+{
+    size_t done = 0;
+    while (done < len)
+    {
+        uint64_t part = len - done;
+        int fd = swap_part( off + done, &part ), err;
+        if (mmap( va + done, part, prot, MAP_FIXED | MAP_SHARED, fd, (off_t)(off + done) ) == MAP_FAILED)
+        {
+            err = errno;
+            if (done && anon_mmap_fixed( va, done, PROT_READ | PROT_WRITE, 0 ) != MAP_FAILED)
+            {
+                swap_copy( va, done, off, 0 );
+                mprotect( va, done, prot );
+            }
+            errno = err;
+            return MAP_FAILED;
+        }
+        done += part;
+    }
+    return va;
+}
+static int swap_punch( uint64_t off, uint64_t len )
+{
+    while (len)
+    {
+        struct fpunchhole hole = {0};
+        uint64_t part = len;
+        int fd = swap_part( off, &part );
+        hole.fp_offset = off;
+        hole.fp_length = part;
+        if (fcntl( fd, F_PUNCHHOLE, &hole )) return -1;
+        off += part;
+        len -= part;
+    }
+    return 0;
+}
+static unsigned long long swap_disk(void)
+{
+    unsigned long long all = 0;
+    struct stat st;
+    int i;
+    for (i = 0; i < SWAP_FILES; i++) if (!fstat( swap_files[i], &st )) all += (unsigned long long)st.st_blocks * 512;
+    return all;
+}
+"""
+swap("build/ntdll-unix/virtual_ios.c", [
+    ("static int      ios_swap_fd = -1;\n", "static int      ios_swap_fd = -1;" + SPREAD),
+    ("    ios_swap_fd = open( f, O_RDWR | O_CLOEXEC );\n", "    ios_swap_fd = swap_open( f );\n"),
+    ("ftruncate( ios_swap_fd, (off_t)(128ull << 30) )", "swap_resize( (off_t)(128ull << 30) )"),
+    ("ftruncate( ios_swap_fd, (off_t)ios_swap_cap )", "swap_resize( (off_t)ios_swap_cap )"),
+    ("    if (fcntl( ios_swap_fd, F_PUNCHHOLE, &ph ))\n", "    if (swap_punch( off, len ))\n"),
+    ("    if ((rc = fcntl( ios_swap_fd, F_PUNCHHOLE, &ph )))\n", "    if ((rc = swap_punch( off, len )))\n"),
+    ("mmap( hs, len, unix_prot, MAP_FIXED | MAP_SHARED, ios_swap_fd, (off_t)off )", "swap_map( hs, len, unix_prot, off )"),
+    ("mmap( va, len, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_SHARED, ios_swap_fd, (off_t)off )", "swap_map( va, len, PROT_READ | PROT_WRITE, off )"),
+    ("pwrite( ios_swap_fd, va, len, (off_t)off )", "swap_copy( va, len, off, 1 )"),
+    ("    struct stat st;\n    if (ios_swap_fd < 0 || fstat( ios_swap_fd, &st )) return 0;\n    return (unsigned long long)st.st_blocks * 512;\n",
+     "    return ios_swap_fd < 0 || ios_swap_donor_only ? 0 : swap_disk();\n"),
+])
 # FEX's tables have to begin with zeros. Madeira reads them all to see that; on iOS, unlike Linux, a page that is only read takes memory too: 2 to 8 MB for
 # each thread of a game. Fresh pages are zeros without a look.
 swap("FEX/FEXCore/include/FEXCore/Utils/AllocatorHooks.h", [

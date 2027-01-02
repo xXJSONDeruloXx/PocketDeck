@@ -13,7 +13,7 @@ Runs x86 and x86-64 code in WebKit, for the mode that works without a JIT unlock
 | `test/x87_random.py` | compares the x87 results of two builds in random programs |
 | `test/random32.py` | compares random 32-bit programs with the PC's own CPU |
 | `test/session.*` | threads that change shared memory on both sides, on a PC |
-| `test/guest.c`, `draw.c`, `text.c`, `x87.c` | Windows programs for the app: the CPU and memory, Direct3D 11, GDI, and the speed of x87 code |
+| `test/guest.c`, `draw.c`, `text.c`, `x87.c`, `swap.c` | Windows programs for the app: the CPU and memory, Direct3D 11, GDI, the speed of x87 code, and large blocks of memory |
 
 Guest addresses are WebAssembly addresses. Guest registers are function parameters, a jump to a known block is a direct tail call, and flags are computed only where something reads them.
 
